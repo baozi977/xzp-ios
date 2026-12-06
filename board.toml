@@ -1,0 +1,49 @@
+schema_version = 2
+
+[board]
+name = "maple"
+soc = "MSM8998"
+os_profile = "ios-18.7.10-22H374"
+description = "Sony Xperia XZ Premium (SO-04J, maple)"
+kit = "maple"
+
+[components]
+include = [
+  "SonyProbeUEFI",
+  "SonyMsm8998Kernel",
+  "RedwoodUfs",
+  "SonyNativeDisplay",
+  "SonyRmiHid",
+  "QcomButtons",
+  "QcomPmicRtc",
+  "QcomAdreno540",
+  "QcomUsbCdc",
+  "QcomRpmScm",
+  "SonyDualbootPack",
+  "SonyPstoreDiag",
+]
+
+[userdata]
+lba_bytes = 4096
+
+[payload]
+loader = "firmware"
+title = "Sony Xperia XZ Premium (SO-04J, ro165)"
+kernel_args = [
+  "-progress",
+  "serial=3",
+  "mirror-console=1",
+  "disable-uart-irq=1",
+  "debug=8",
+  "cpus=8",
+  "loader_return_after=900",
+  "development-unsealed-root=1",
+  "aks-endpoint=0",
+  "sony_ufs_publish=1",
+  "sony_m2_persist=1",
+  "sony_return_on_panic=1",
+  "sony_display=1",
+  "sony_watchdog=1",
+  "gpu-performance-observe=1",
+  "gpu-md=1",
+]

@@ -1,0 +1,479 @@
+schema_version = 1
+
+[device]
+name = "maple"
+soc = "MSM8998"
+os_profile = "ios-18.7.10-22H374"
+summary = "Sony Xperia XZ Premium (SO-04J / MSM8998) running native Darwin 24.6.0 (xnu-11417.140.69) and iOS 18.7.10 (22H374) 24 GiB persistent APFS dual-boot via temporary fastboot boot (ro165), with 8-core SMP, Adreno 540 Metal, 1080x1920 display, RMI4 touch, PMIC RTC, Power/Vol+/Vol- HID buttons, USB CDC console, and automatic Android return."
+
+[[area]]
+id = "configuration"
+status = "device-verified"
+components = []
+paths = ["board.toml", "upstreams.lock.json", "README.md", "BUILD.md"]
+inputs = [
+  "Sony Xperia XZ Premium SO-04J (MSM8998 / Snapdragon 835), 4 KiB hardware granule / 16 KiB XNU VM page policy.",
+  "Pinned upstream references in upstreams.lock.json: apple-oss-distributions/xnu xnu-11417.140.69 (Darwin 24.6.0), iPhoneOS18.6.sdk (not bundled), MI6 iOS MSM8998 base (m0_tree_count=734), UniXNU, and EDK II.",
+]
+configuration = [
+  "board.toml declares schema_version = 2, board.name = maple, soc = MSM8998, os_profile = ios-18.7.10-22H374, and the 12 Sony/MSM8998 components.",
+  "Source-only repository excludes Apple IPSW, SDK, kernelcache, APFS images, trustcaches, and device-specific UFS extent headers.",
+]
+procedure = [
+  "Pin upstream sources and local toolchain paths per BUILD.md and upstreams.lock.json.",
+  "Run the six-stage ro165 build, offline verification, QEMU smoke gate, and single temporary fastboot boot.",
+]
+findings = [
+  "Keeping production upstream m0 tree restored after isolated kernel builds preserves reproducible hashes across ro165 (m0_tree_count=734).",
+]
+completion = [
+  "All 12 declared components and all six build stages verified end-to-end on SO-04J with boot_partition_written=false.",
+]
+limits = [
+  "Build scripts use sanitized /opt/xzpios-lab and /opt/xzpios path placeholders and require local mapping to the user's Linux x86_64 toolchain.",
+]
+next_action = [
+  "Align build entry points with UniXNU defconfig/tree layout for single-command builds.",
+]
+
+[[area.evidence]]
+kind = "device"
+reference = "evidence/ro165-dualboot/verified-result.json"
+result = "ro165 run 0f19ecee84394ad7a7a3be33e8b4f10a passed=true on SO-04J with boot_partition_written=false and unchanged Android boot/FOTA/fixture hashes."
+command = "python3 scripts/launch_ro165_linux.py"
+revision = "fe7f6e85825e69ec4e63ca533ed636679293f933"
+
+[[area]]
+id = "firmware"
+status = "device-verified"
+components = ["SonyProbeUEFI"]
+paths = ["uefi/SonyProbe/*", "uefi/tools/*", "scripts/build_firmware_ro165.py"]
+inputs = [
+  "Sony ABL temporary fastboot boot interface (64 MiB boot.img, image_end < 0x83200000 to stay below Android initrd-start 0x83400000).",
+  "EDK II AArch64 platform integration under uefi/SonyProbe/ with UniXNU menu and resident return stub.",
+]
+configuration = [
+  "SonyUsbRetainedTree.h configures SpmiIrq = {358, 1} (level-triggered), qcom,pmic-rtc = {0, 0x6000}, and qcom,pmic-rtc-utc-offset.",
+  "XnuBoot.h sets loader_return_after=900 and preserves Sony display, UFS, GPU, and ramoops handoff windows.",
+]
+procedure = [
+  "Generate device-specific SonyFiles.h via scripts/provision_phone_linux.py and run scripts/build_firmware_ro165.py.",
+  "Pass mandatory QEMU AArch64 round-trip smoke test before dispatching a single temporary fastboot boot.",
+]
+findings = [
+  "ro165 UEFI image finished at 41,056,080 B (image_end=0x827a7750), boot.img 67,108,864 B, QEMU passed with zero native exceptions and clean timed return.",
+]
+completion = [
+  "Single temporary fastboot boot launches XNU 24.6.0, hands off retained hardware, and returns cleanly to Android after 900 seconds.",
+]
+limits = [
+  "Device-specific UFS extent tables (SonyFiles.h) and optional monochrome boot logo pixels must be generated locally per device.",
+]
+next_action = [
+  "Parameterize UEFI memory and extent injection so target devices do not require editing generated headers.",
+]
+
+[[area.evidence]]
+kind = "device"
+reference = "evidence/ro165-dualboot/verified-result.json"
+result = "UEFI boot_sha256=39a03a53c3001e557f3d903b7fc57aea4d120c19471b7a3a6340ce98b4f458b8, image_end=0x827a7750, qemu_passed=true, single temporary fastboot boot succeeded on SO-04J."
+command = "python3 scripts/build_firmware_ro165.py"
+revision = "fe7f6e85825e69ec4e63ca533ed636679293f933"
+
+[[area]]
+id = "cpu"
+status = "device-verified"
+components = ["SonyMsm8998Kernel"]
+paths = ["kernel/sony/*", "kernel/patches/*", "kernel/tests/*", "scripts/build_persist_kernel_ro165.py"]
+inputs = [
+  "Qualcomm Kryo 280 octa-core MSM8998 (cpus=8), GICv3 distributor/redistributor and ARM generic timer.",
+  "Apple XNU xnu-11417.140.69 (Darwin 24.6.0) with 16 unified patches in kernel/patches/ and Sony modules in kernel/sony/.",
+]
+configuration = [
+  "8-core SMP enabled (cpus=8) with XNU Clutch scheduler patches, sony_watchdog_core, sony_m1_return, and SonyAksLabState.",
+  "SonyAksLabState.inc permits laboratory AKS state responses under sony_m2_persist=1.",
+]
+procedure = [
+  "Run scripts/build_persist_kernel_ro165.py and host unit tests under kernel/tests/.",
+  "Boot on SO-04J and verify live CDC telemetry for SMP bring-up, SpringBoard settle, and SonyAksLabState interception.",
+]
+findings = [
+  "Live ro165 CDC confirmed SONY_AKS_LAB_STATE caller=transparencyd selector=7 handle=0 status=4, resolving transparencyd spin loops under persistent dual-boot.",
+  "SpringBoard settled to 35 apps (mig=1) at 281.9s with zero watchdog panics across the 900s session.",
+]
+completion = [
+  "8-core XNU 24.6.0 kernel boots to SpringBoard, handles AKS lab state cleanly, and executes controlled return to UEFI/Android.",
+]
+limits = [
+  "Hardware SEP is absent on MSM8998; AKS requests rely on the controlled lab-state handler for non-cryptographic desktop daemons.",
+]
+next_action = [
+  "Continue profiling long-term thermal and scheduler behavior across interactive workloads.",
+]
+
+[[area.evidence]]
+kind = "device"
+reference = "evidence/ro165-dualboot/verified-result.json"
+result = "Kernel sha256=b346ff6b1cf0d94e147e5cb8b6ef341eb4bf6ba573ae9d69c187d2f97f392ff2 booted 8 cores to SpringBoard (apps=35, mig=1) with live SONY_AKS_LAB_STATE interception."
+command = "python3 scripts/build_persist_kernel_ro165.py"
+revision = "fe7f6e85825e69ec4e63ca533ed636679293f933"
+
+[[area]]
+id = "memory"
+status = "device-verified"
+components = ["SonyMsm8998Kernel"]
+paths = ["uefi/SonyProbe/SonyMemoryInit.c", "kernel/patches/pmap.c.patch", "kernel/patches/IOMemoryDescriptor.cpp.patch", "drivers/sony/QcomUSB/SonyUsbDmaIsolation.h"]
+inputs = [
+  "SO-04J 4 GiB LPDDR4X memory map with reserved PAS/GPU/framebuffer/ramoops/return regions.",
+  "4 KiB hardware translation granule with 16 KiB XNU VM page geometry and USB DMA isolation guards.",
+]
+configuration = [
+  "SonyMemoryInit.c carves explicit reserved regions for ramoops, return frame, framebuffer, and PAS-protected memory.",
+  "pmap.c and IOMemoryDescriptor.cpp patches enforce safe DMA and page-table handling on MSM8998.",
+]
+procedure = [
+  "Verify memory map boundaries and image_end < 0x83200000 during firmware build and QEMU smoke run.",
+  "Monitor live CDC DMA/USB counters across the 900s hardware run.",
+]
+findings = [
+  "Excluding PAS-protected regions from CleanArena before jumping to XNU prevented firmware/kernel memory conflicts.",
+  "ro165 recorded zero USB terminate-sync or thread-timeout failures during the 900s session.",
+]
+completion = [
+  "Memory reservations, 16 KiB VM geometry, and DMA isolation sustain full iOS 18.7.10 SpringBoard execution and clean Android recovery.",
+]
+limits = [
+  "207 DMA quarantine hits were observed over the full 900s ro165 session and remain under observation for long-duration USB traffic.",
+]
+next_action = [
+  "Audit remaining USB DMA quarantine events under sustained high-throughput transfers.",
+]
+
+[[area.evidence]]
+kind = "device"
+reference = "evidence/ro165-dualboot/verified-result.json"
+result = "Live ro165 session ran 900s with image_end=0x827a7750, usb_terminate_sync_hits=0, usb_thread_timed_out_hits=0, and clean pstore recovery."
+command = "python3 scripts/launch_ro165_linux.py"
+revision = "fe7f6e85825e69ec4e63ca533ed636679293f933"
+
+[[area]]
+id = "storage"
+status = "device-verified"
+components = ["RedwoodUfs"]
+paths = ["kernel/sony/bsd/dev/*", "drivers/sony/SonyUFSImage/*", "drivers/patches/SonyUFSImage/*", "scripts/build_apfs_ro165.py", "scripts/verify_ro165.go", "scripts/provision_phone_linux.py"]
+inputs = [
+  "SO-04J UFS 2.1 controller (0x01da4000) hosting /data/xzpios/ios18-dual-24g.apfs (25,769,803,776 B, 227 physical extents).",
+  "Shared UEFI/XNU extent contract in SonyUfsContract.h and native redwood_ufshc driver.",
+]
+configuration = [
+  "Persistent 24 GiB APFS container mounted read-write on Data with SystemOS Cryptex attached.",
+  "kern_descrip.c patch adds a sony_m2_persist=1 gated fallback for F_SETPROTECTIONCLASS/F_GETPROTECTIONCLASS on non-MNT_CPROTECT /private/var.",
+]
+procedure = [
+  "Build and apfsck-verify ios18-dual-24g-ro165.apfs with scripts/build_apfs_ro165.py and scripts/verify_ro165.go.",
+  "Provision container to Android /data/xzpios via scripts/provision_phone_linux.py and verify persist_proof=1 on hardware.",
+]
+findings = [
+  "Non-MNT_CPROTECT F_SETPROTECTIONCLASS failure previously left SplashBoard app-switcher snapshots at 0 bytes; gated kernel fallback unblocks snapshot writes.",
+  "ro165 verified apfsck_passed=true, fixture_preserved=true, 227 extents, and persist_proof=1 on SO-04J.",
+]
+completion = [
+  "Native UFS mounts and persists writes to the 24 GiB APFS dual-boot image without modifying Android boot or FOTA partitions.",
+]
+limits = [
+  "UFS block extents must be re-measured with provision_phone_linux.py whenever the container file is replaced or moved.",
+]
+next_action = [
+  "Verify SplashBoard scene snapshot files on disk after multi-app interactive switching.",
+]
+
+[[area.evidence]]
+kind = "device"
+reference = "evidence/ro165-dualboot/verified-result.json"
+result = "24 GiB APFS sha256=e27681a623333ea7343a3230de9c771ccf56834e9db234f1d7833a4cef43f88c passed apfsck, provisioned across 227 extents with fixture_preserved=true, and booted with persist_proof=1."
+command = "python3 scripts/build_apfs_ro165.py"
+revision = "fe7f6e85825e69ec4e63ca533ed636679293f933"
+
+[[area]]
+id = "display"
+status = "device-verified"
+components = ["SonyNativeDisplay"]
+paths = ["drivers/sony/SonyNativeDisplay/*", "drivers/patches/SonyNativeDisplay/*", "uefi/SonyProbe/SonyGop.c", "uefi/SonyProbe/SonyFreshDisplay.h"]
+inputs = [
+  "Sony Xperia XZ Premium 1080x1920 DSI panel (active handoff from Sony ABL/UEFI) and WLED backlight.",
+  "SonyNativeDisplay IOKit driver and UEFI GOP/return-frame transport.",
+]
+configuration = [
+  "1080x1920 32-bit scanout handed off from SonyProbe UEFI to SonyNativeDisplay with surface mapping cache and cadence tracking.",
+  "Return-frame capture preserves final framebuffer state as PNG during controlled return to Android.",
+]
+procedure = [
+  "Build collection via scripts/build_collection_ro165.py and run host pixel/cadence/WLED tests in drivers/tests/.",
+  "Boot on SO-04J, observe SpringBoard desktop output, and verify return-frame.png capture on return.",
+]
+findings = [
+  "ro165 reached SpringBoard desktop and captured verified return-frame.png (12,752 B) on automatic return to Android.",
+]
+completion = [
+  "1080x1920 native scanout presents SpringBoard and apps reliably throughout the session and hands display back cleanly to Android.",
+]
+limits = [
+  "Cold panel initialization from off state, automatic brightness, and full suspend/resume cycle remain incomplete.",
+]
+next_action = [
+  "Add clean panel sleep/wake and backlight dimming transitions.",
+]
+
+[[area.evidence]]
+kind = "device"
+reference = "evidence/ro165-dualboot/verified-result.json"
+result = "ro165 booted to SpringBoard display output and captured verified return-frame.png with clean Android display recovery."
+command = "python3 scripts/launch_ro165_linux.py"
+revision = "fe7f6e85825e69ec4e63ca533ed636679293f933"
+
+[[area]]
+id = "input"
+status = "device-verified"
+components = ["SonyRmiHid", "QcomButtons"]
+paths = ["drivers/sony/SonyRMIHID/*", "drivers/patches/SonyRMIHID/*", "drivers/patches/QcomButtons/*", "drivers/patches/QcomPMIC/*", "uefi/SonyProbe/SonyInput.c"]
+inputs = [
+  "Synaptics RMI4 touchscreen controller over QUP I2C and PMIC SPMI hardware keys (Power 0x08, Vol- 0xc4, Vol+ 0xc5).",
+  "SonyRMIHID touch driver, QcomPMIC interrupt domain, and QcomButtons HID driver.",
+]
+configuration = [
+  "SonyUsbRetainedTree.h sets SpmiIrq = {358, 1} (level-triggered) so QcomPMIC drains all 11 interrupt sources and 3 hardware buttons.",
+  "QcomButtons publishes native HID events opened by IOHIDEventDriver.",
+]
+procedure = [
+  "Run host RMI4 attention and click-black unit tests under drivers/tests/.",
+  "Press Power, Vol+, Vol-, and key combinations on SO-04J during ro165 live session and inspect kernel-log.txt.",
+]
+findings = [
+  "Switching SpmiIrq to level trigger {358, 1} unblocked PMIC interrupt delivery; ro165 kernel-log recorded 33 QcomPMIC lines and 56 QcomButtons HID lines covering 0x1 (Power), 0x2 (Vol+), 0x4 (Vol-), and 0x1->0x2 combinations.",
+]
+completion = [
+  "Touchscreen and all three physical buttons (Power, Vol+, Vol-) deliver live native HID events into iOS.",
+]
+limits = [
+  "Full multi-finger gesture edge cases and long-duration touch stress testing remain ongoing.",
+]
+next_action = [
+  "Verify screenshot key chord and volume HUD responsiveness interactively across apps.",
+]
+
+[[area.evidence]]
+kind = "device"
+reference = "evidence/ro165-dualboot/verified-result.json"
+result = "ro165 kernel log captured 56 clean QcomButtons HID events (0x1 Power, 0x2 Vol+, 0x4 Vol-, 0x1->0x2 chord) and 33 QcomPMIC IRQ lines."
+command = "python3 scripts/launch_ro165_linux.py"
+revision = "fe7f6e85825e69ec4e63ca533ed636679293f933"
+
+[[area]]
+id = "gpu"
+status = "device-verified"
+components = ["QcomAdreno540"]
+paths = ["uefi/SonyProbe/SonyGpuResidentUefi.h", "uefi/SonyProbe/SonyGpuProviders.h", "scripts/build_collection_ro165.py", "evidence/ro144-metal-gpu/gpu-acceptance.json"]
+inputs = [
+  "Qualcomm Adreno 540 GPU (gpu@5000000), PAS13 firmware authentication, SMMU, CP/GPMU, and QcomMTL userland Metal driver.",
+  "ADT GPU/SMMU interrupts INTID 332 and 361 configured as active-high level-triggered.",
+]
+configuration = [
+  "Sony Resident UEFI executes PAS13, SMMU, CP/GPMU, and real hardware fence/DMA probe before XNU entry.",
+  "Collection build enforces stack-frame budgets for QcomGPU::submitNative (448 B) and panic_chain_sum (1152 B).",
+]
+procedure = [
+  "Build collection via scripts/build_collection_ro165.py and verify stack-frame and policy gates.",
+  "Run metalctl info, blit/fence/shader/render/IOSurface probes, and 1080x1920 8-frame CoreAnimation offscreen verification on SO-04J.",
+]
+findings = [
+  "ro144 passed all 6 hardware Metal tests and 8-frame 1080x1920 CoreAnimation offscreen pixel-exact verification (16,588,800 pixels, shader submissions 58->74, 0 errors).",
+  "ro165 metalctl confirmed live Adreno 540 QcomMTLDevice readiness (registry=4294967679).",
+]
+completion = [
+  "Native Adreno 540 Metal execution, IOSurface readback, and GPU return fence=0 teardown are verified on SO-04J.",
+]
+limits = [
+  "Full SpringBoard GPU workload coverage and multi-hour 3D stability remain unverified.",
+]
+next_action = [
+  "Expand Metal API and real-world app rendering conformance tests.",
+]
+
+[[area.evidence]]
+kind = "device"
+reference = "evidence/ro144-metal-gpu/gpu-acceptance.json"
+result = "ro144 Adreno 540 (registry=4294967704) passed all 6 Metal hardware tests and 8-frame 1080x1920 CoreAnimation offscreen verification (16,588,800 pixels, 0 errors)."
+command = "metalctl --system ca-render-probe 1080 1920 iosurface"
+revision = "fe7f6e85825e69ec4e63ca533ed636679293f933"
+
+[[area.evidence]]
+kind = "device"
+reference = "evidence/ro165-dualboot/verified-result.json"
+result = "ro165 live audit confirmed Adreno 540 QcomMTLDevice readiness (registry=4294967679) alongside stack-frame budget verification."
+command = "python3 scripts/launch_ro165_linux.py"
+revision = "fe7f6e85825e69ec4e63ca533ed636679293f933"
+
+[[area]]
+id = "network"
+status = "planned"
+components = []
+paths = ["README.md"]
+inputs = [
+  "MSM8998 WCN3990 Wi-Fi/Bluetooth and Qualcomm baseband subsystems (not yet brought up on SO-04J).",
+]
+configuration = [
+  "No Wi-Fi, Bluetooth, or cellular driver is currently enabled in board.toml.",
+]
+procedure = [
+  "Capture Sony Android firmware/DT bindings and bring up PCIe/SNOC Wi-Fi and IPA/baseband interfaces incrementally.",
+]
+findings = [
+  "Deferred until core dual-boot desktop, GPU, input, and storage stability milestones are complete.",
+]
+completion = [
+  "Wi-Fi or USB networking reaches IP connectivity under iOS 18.7.10 without regressing Android return.",
+]
+limits = [
+  "No wireless or cellular connectivity is available in ro165.",
+]
+next_action = [
+  "Evaluate USB ECM/NCM host networking or MSM8998 Wi-Fi driver integration.",
+]
+evidence = []
+
+[[area]]
+id = "audio"
+status = "planned"
+components = []
+paths = ["README.md"]
+inputs = [
+  "Qualcomm WCD9341 audio codec and ADSP/SLIMbus audio path on SO-04J (not yet brought up).",
+]
+configuration = [
+  "No audio kext or DSP firmware handoff is enabled in ro165.",
+]
+procedure = [
+  "Audit Sony MSM8998 ADSP/SLIMbus/WCD9341 topology and implement minimal PCM playback driver.",
+]
+findings = [
+  "Volume keys work at the PMIC/HID layer independently of audio driver presence.",
+]
+completion = [
+  "CoreAudio enumerates a native output device and plays PCM audio cleanly on SO-04J.",
+]
+limits = [
+  "No speaker, headphone, or microphone audio is available in ro165.",
+]
+next_action = [
+  "Investigate ADSP PAS handoff and minimal audio output path after networking.",
+]
+evidence = []
+
+[[area]]
+id = "power"
+status = "device-verified"
+components = ["QcomPmicRtc", "QcomRpmScm"]
+paths = ["drivers/patches/QcomSPMI/*", "drivers/sony/QcomRPM/*", "drivers/patches/QcomRPM/*", "drivers/sony/QcomSCM/*", "drivers/patches/QcomSCM/*", "drivers/patches/QcomBattery/*", "drivers/patches/QcomGCC/*"]
+inputs = [
+  "PM8998/PMI8998 SPMI RTC, Sony Glink/RPM channel handoff, Sony SCM SMC transport, and GCC clock controller.",
+  "UTC offset measured on Android before temporary fastboot boot and injected into device tree.",
+]
+configuration = [
+  "QcomPMICRTC reads raw PMIC seconds and applies qcom,pmic-rtc-utc-offset to register IORTC wall-clock time.",
+  "SonySCMTransport.h and SonyRPMChannelHandoff.h handle Sony-specific SMC returns and drained RPM channel handoff.",
+]
+procedure = [
+  "Measure Android RTC offset, inject into UEFI ADT via scripts/build_firmware_ro165.py, and boot SO-04J.",
+  "Verify QcomPMICRTC IORTC readiness and IORTC wait timed out = 0 in live CDC log.",
+]
+findings = [
+  "ro165 confirmed QcomPMICRTC: IORTC ready (raw=28759199, utc_offset=1767456576, calendar_seconds=1796215775) with IORTC wait timed out = 0 and accurate wall-clock timestamps in metalctl.",
+]
+completion = [
+  "PMIC RTC, SCM, and RPM channel handoff initialize cleanly on hardware without stalling boot or breaking Android recovery.",
+]
+limits = [
+  "Deep sleep, CPU frequency scaling under full thermal policy, and fast-charging negotiation are incomplete.",
+]
+next_action = [
+  "Verify battery telemetry accuracy and low-power idle states.",
+]
+
+[[area.evidence]]
+kind = "device"
+reference = "evidence/ro165-dualboot/verified-result.json"
+result = "ro165 confirmed QcomPMICRTC IORTC ready with wall-clock time and IORTC wait timed out = 0."
+command = "python3 scripts/launch_ro165_linux.py"
+revision = "fe7f6e85825e69ec4e63ca533ed636679293f933"
+
+[[area]]
+id = "packaging"
+status = "device-verified"
+components = ["SonyDualbootPack"]
+paths = ["scripts/build_systemos_ro165.py", "scripts/build_collection_ro165.py", "scripts/build_apfs_ro165.py", "scripts/build_firmware_ro165.py", "scripts/launch_ro165_linux.py"]
+inputs = [
+  "User-supplied iOS 18.7.10 (22H374) base SystemOS DMG and APFS image, plus built kernel, drivers, and UEFI image.",
+  "10-module trustcache layout with 5-entry SystemOS dyld_shared_cache trustcache (subcaches 09, 15, 25, 40, 54; .17 untouched).",
+]
+configuration = [
+  "build_apfs_ro165.py patches Preferences/Multitasking Assets.car BOM idiom, adds AppIcon60x60@3x.png, 20 DisplayAndBrightnessSettings .ca symlinks, and preseeds MobileSMS/assistant plists.",
+  "verify_integrated_policy.py enforces driver/kernel/trustcache invariants before firmware packaging.",
+]
+procedure = [
+  "Run build_persist_kernel_ro165.py -> build_systemos_ro165.py -> build_collection_ro165.py -> build_apfs_ro165.py -> provision_phone_linux.py -> build_firmware_ro165.py -> launch_ro165_linux.py.",
+]
+findings = [
+  "All 6 stages produced verified SHA-256 receipts (collection_bytes=38,846,464, 10 trustcache modules, apfsck_passed=true, qemu_passed=true).",
+]
+completion = [
+  "Reproducible six-stage packaging pipeline builds, verifies offline, provisions, and boots a single temporary boot.img with automatic Android return.",
+]
+limits = [
+  "Requires a Linux x86_64 host with local Apple IPSW/SDK inputs and is not yet wrapped in UniXNU's scripts/package.sh.",
+]
+next_action = [
+  "Add a clean wrapper script compatible with UniXNU packaging conventions.",
+]
+
+[[area.evidence]]
+kind = "device"
+reference = "evidence/ro165-dualboot/verified-result.json"
+result = "All six ro165 packaging stages passed offline checks (apfsck, verify_integrated_policy, QEMU) and single-dispatch hardware boot."
+command = "python3 scripts/build_collection_ro165.py"
+revision = "fe7f6e85825e69ec4e63ca533ed636679293f933"
+
+[[area]]
+id = "diagnostics"
+status = "device-verified"
+components = ["QcomUsbCdc", "SonyPstoreDiag"]
+paths = ["drivers/sony/QcomUSB/*", "drivers/patches/QcomUSB/*", "kernel/patches/pe_serial.c.patch", "uefi/tools/*", "evidence/ro165-dualboot/verified-result.json"]
+inputs = [
+  "DWC3 High-Speed USB device controller exposing Apple CDC TTY (/dev/ttyACM0) and Android ramoops/pstore retention.",
+  "UEFI AUX transport and return-frame PNG encoder under uefi/tools/.",
+]
+configuration = [
+  "pe_serial.c mirrors kernel console to the retained USB CDC buffer; launch_ro165_linux.py verifies pong2 handshake and collects live audits.",
+  "On 900s timer or panic return, UEFI preserves kernel log, ramoops pstore, and return-frame.png before rebooting Android.",
+]
+procedure = [
+  "Run scripts/launch_ro165_linux.py to verify CDC pong2, poll settle, collect live telemetry, and archive pstore/kernel-log/return-frame after automatic Android return.",
+]
+findings = [
+  "ro165 opened /dev/ttyACM0 at 16.5s, verified pong2 at 21.04s, and recovered verified pstore, 1,134,449 B kernel-log, and return-frame.png on return.",
+]
+completion = [
+  "Live bidirectional USB CDC console and post-return pstore/kernel-log/PNG recovery work end-to-end with zero modification to Android partitions.",
+]
+limits = [
+  "Live iOS rootfs omits GNU coreutils (ls/head/grep/date), so shell-side telemetry relies on iOS binaries and kernel CDC console capture.",
+]
+next_action = [
+  "Keep CDC marker audits self-contained without depending on external POSIX utilities inside the iOS shell.",
+]
+
+[[area.evidence]]
+kind = "device"
+reference = "evidence/ro165-dualboot/verified-result.json"
+result = "CDC opened at 16.5s, pong2 verified at 21.04s, pstore_captured=true, kernel_log_verified=true, return_png_verified=true."
+command = "python3 scripts/launch_ro165_linux.py"
+revision = "fe7f6e85825e69ec4e63ca533ed636679293f933"
