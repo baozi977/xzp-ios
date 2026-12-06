@@ -1,10 +1,30 @@
 {
-  "schema_version": 1,
-  "purpose": "Fixed research inputs from the 2026-10-26 handover; not fetched or executed by setup",
-  "repositories": {
-    "linux_sony_los20": {
-      "url": "https://github.com/whatawurst/android_kernel_sony_msm8998.git",
-      "commit": "3c398ab488c7f80082e36c26725eb69814e57872"
+  "schema_version": 2,
+  "target_device": "Sony Xperia XZ Premium (SO-04J / MSM8998)",
+  "target_os": "iOS 18.7.10 (22H374) / Darwin 24.6.0",
+  "milestone": "ro165",
+  "upstreams": {
+    "apple_xnu": {
+      "url": "https://github.com/apple-oss-distributions/xnu",
+      "tag": "xnu-11417.140.69",
+      "full_source_included": false
+    },
+    "ios_sdk": {
+      "name": "iPhoneOS18.6.sdk",
+      "sdk_included": false
+    },
+    "msm8998_ios18_base": {
+      "project": "MI6 iOS (sagit / SDM835)",
+      "m0_tree_count": 734,
+      "m0_tree_sha256": "d654dbf8207e60310c7aca6be505d4f2977dfbd2bee0f6dbeb1f06887fd5fefd"
+    },
+    "unixnu": {
+      "url": "https://github.com/UniXNU/UniXNU",
+      "commit": "0fc0fc1f9ddd0fbd4787738afef38667df5e0a95"
+    },
+    "edk2": {
+      "url": "https://github.com/tianocore/edk2",
+      "obtained_separately": true
     },
     "hackios_kernel": {
       "url": "https://github.com/oosexgang/hackios-xnu-kernel.git",
@@ -13,29 +33,11 @@
     "hackios_userland": {
       "url": "https://github.com/oosexgang/hackios-xnu-userland.git",
       "commit": "a79ff0772a3454fd1ef127e181e5b3bce6c9ce18"
-    },
-    "msm8998_reference": {
-      "url": "https://github.com/DinnerABC/UniXNU-cheeseburger.git",
-      "commit": "2508a592d0672134cd97f081c7aea8cfab54a5e3"
-    },
-    "unixnu_menu": {
-      "url": "https://github.com/UniXNU/UniXNU",
-      "commit": "0fc0fc1f9ddd0fbd4787738afef38667df5e0a95"
     }
   },
-  "fit_reproduction": {
-    "kernel_release": "4.4.302-xzpios-fit",
-    "gcc": "9.4.0",
-    "binutils": "2.35.2",
-    "kcflags": "-falign-functions=4",
-    "config_sha256": "d8970a49cf6d302f8108a4541fded648a75acaace2fcb78ea1cbfb9de50737e6",
-    "requires_private_build_evidence": true
-  },
-  "xnu_build": {
-    "apple_tag": "xnu-8796.121.2",
-    "sdk": "iPhoneOS16.5.sdk",
-    "sdk_included": false,
-    "upstream_tested_clang": "22.1",
-    "distro_clang_is_not_claimed_equivalent": true
+  "toolchain": {
+    "clang": "18.1.8 (LLVM 18)",
+    "host_os": "Linux x86_64",
+    "apple_binaries_included": false
   }
 }

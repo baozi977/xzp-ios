@@ -1,0 +1,9 @@
+[Defines]
+  INF_VERSION = 0x00010019
+  BASE_NAME = SonyFreshDisplayLib
+  FILE_GUID = c0bd0372-0136-45a8-9b96-f1bd83f2dbef
+  MODULE_TYPE = BASE
+  VERSION_STRING = 0.1
+  LIBRARY_CLASS = SonyFreshDisplayLib
+[Binaries.AARCH64]
+  LIB|SonyFreshDisplay.lib|*

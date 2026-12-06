@@ -1,0 +1,9 @@
+[Defines]
+  INF_VERSION = 0x00010019
+  BASE_NAME = SonyOsmBridgeLib
+  FILE_GUID = d4b26f90-81e7-44a6-9a35-38c179f1d007
+  MODULE_TYPE = BASE
+  VERSION_STRING = 0.1
+  LIBRARY_CLASS = SonyOsmBridgeLib
+[Binaries.AARCH64]
+  LIB|SonyOsmBridge.lib|*

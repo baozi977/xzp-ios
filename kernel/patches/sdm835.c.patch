@@ -1,0 +1,170 @@
+--- a/kernel/osfmk/arm64/sdm835.c
++++ b/kernel/osfmk/arm64/sdm835.c
+@@ -23,6 +23,7 @@
+ static uint32_t sdm835_timer_cpus;
+ static uint32_t sdm835_ipi_cpus;
+ extern bool PE_dispatch_irq(unsigned int intid);
++void sony_smp_return_poll(void);
+ static uint32_t
+ sdm835_read32(void *base, uint32_t offset)
+ {
+@@ -146,6 +147,9 @@
+ 		 * another core can deliver a fresh SGI while we process it. */
+ 		__builtin_arm_wsr64("ICC_EOIR1_EL1", iar);
+ 		__builtin_arm_isb(ISB_SY);
++#if defined(ARM64_BOARD_CONFIG_SDM835)
++		sony_smp_return_poll();
++#endif
+ 		cpu_signal_handler();
+ 		uint32_t bit = 1U << cpu_number();
+ 		if (!(os_atomic_or_orig(&sdm835_ipi_cpus, bit, relaxed) & bit)) {
+@@ -228,3 +232,149 @@
+     extern void xzpios_m1_log_putc(char); while (*s) xzpios_m1_log_putc(*s++);
+ }
+ #endif
++
++#if defined(ARM64_BOARD_CONFIG_SDM835)
++#include <kern/misc_protos.h>
++/* Sony's temporary loader runs on affinity 0. Transfer return to that core
++ * and use the existing Qualcomm SGI path to stop the rest. */
++#include <arm/cpu_topology.h>
++
++enum { SonyReturnRequested = 1, SonyReturnStopping = 2 };
++static unsigned sony_return_phase;
++
++bool sony_smp_activity(unsigned *timers, unsigned *ipis);
++
++bool
++sony_smp_activity(unsigned *timers, unsigned *ipis)
++{
++    unsigned count = ml_get_cpu_count();
++    *timers = os_atomic_load(&sdm835_timer_cpus, relaxed);
++    *ipis = os_atomic_load(&sdm835_ipi_cpus, relaxed);
++    return count == 8 && *timers == 0xff && *ipis == 0xff;
++}
++
++static uint32_t
++sony_return_affinity(void)
++{
++    return __builtin_arm_rsr64("MPIDR_EL1") & 0xffffff;
++}
++
++static uint64_t
++sony_return_counter(void)
++{
++    return __builtin_arm_rsr64("CNTPCT_EL0");
++}
++
++static uint64_t
++sony_return_limit(void)
++{
++    return 3 * __builtin_arm_rsr64("CNTFRQ_EL0");
++}
++
++extern void sony_emergency_note(unsigned reason, unsigned tick);
++static __attribute__((noreturn)) void
++sony_return_reset(void)
++{
++    sony_emergency_note(3, 0);
++    __asm__ volatile("msr daifset,#15\ndsb sy\nisb" ::: "memory");
++    (void)sdm835_psci(0x84000009, 0, 0); /* SYSTEM_RESET */
++    for (;;) __asm__ volatile("wfi" ::: "memory");
++}
++
++static __attribute__((noreturn)) void
++sony_return_cpu_off(void)
++{
++    __asm__ volatile("msr daifset,#15\nmsr cntv_ctl_el0,xzr\nmsr cntp_ctl_el0,xzr\n"
++                     "msr ICC_IGRPEN1_EL1,xzr\ndsb sy\nisb" ::: "memory");
++    (void)sdm835_psci(0x84000002, 0, 0); /* CPU_OFF */
++    sony_return_reset();
++}
++
++static void
++sony_return_record(unsigned off)
++{
++    extern void xzpios_m1_log_putc(char);
++    char line[100];
++    unsigned timers = os_atomic_load(&sdm835_timer_cpus, relaxed);
++    unsigned ipis = os_atomic_load(&sdm835_ipi_cpus, relaxed);
++    int length = snprintf(line, sizeof(line),
++        "\nSONY_SMP_RETURN timer_mask=%x ipi_mask=%x psci_off_mask=%x\n", timers, ipis, off);
++    if (length > 0 && length < (int)sizeof(line)) {
++        for (int i = 0; i < length; ++i) xzpios_m1_log_putc(line[i]);
++    }
++}
++
++void sony_smp_return_poll(void);
++void sony_smp_return_prepare(void);
++extern void xzpios_m1_return(void);
++
++void
++sony_smp_return_poll(void)
++{
++    unsigned phase = __atomic_load_n(&sony_return_phase, __ATOMIC_ACQUIRE);
++    if (!phase) return;
++    if (sony_return_affinity() != 0) {
++        if (phase == SonyReturnStopping) sony_return_cpu_off();
++    } else if (phase == SonyReturnRequested) {
++        xzpios_m1_return();
++    }
++}
++
++void
++sony_smp_return_prepare(void)
++{
++    unsigned count = ml_get_cpu_count();
++    if (count <= 1) return;
++    if (count != 4 && count != 8) sony_return_reset();
++
++    __asm__ volatile("msr daifset,#15\nisb" ::: "memory");
++    uint64_t start = sony_return_counter();
++    uint64_t limit = sony_return_limit();
++    if (sony_return_affinity() != 0) {
++        unsigned idle = 0;
++        if (__atomic_compare_exchange_n(&sony_return_phase, &idle, SonyReturnRequested,
++                false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
++            pe_sdm835_send_ipi(0);
++            __asm__ volatile("dsb ishst\nsev" ::: "memory");
++        }
++        do {
++            sony_smp_return_poll();
++            __asm__ volatile("yield");
++        } while (sony_return_counter() - start < limit);
++        sony_return_reset();
++    }
++
++    const ml_topology_info_t *topology = ml_get_topology_info();
++    unsigned expected = count == 8 ? 0xfe : 0x0e;
++    unsigned seen = 0;
++    for (unsigned i = 0; i < count; ++i) {
++        uint32_t bit = arm_smp_cpu_bit(topology->cpus[i].phys_id);
++        if (!bit || (seen & bit)) sony_return_reset();
++        seen |= bit;
++    }
++    if (seen != (expected | 1u)) sony_return_reset();
++
++    __atomic_store_n(&sony_return_phase, SonyReturnStopping, __ATOMIC_RELEASE);
++    for (unsigned i = 0; i < count; ++i) {
++        uint32_t affinity = topology->cpus[i].phys_id;
++        if (affinity) pe_sdm835_send_ipi(affinity);
++    }
++    __asm__ volatile("dsb ishst\nsev" ::: "memory");
++
++    do {
++        unsigned off = 0;
++        for (unsigned i = 0; i < count; ++i) {
++            uint32_t affinity = topology->cpus[i].phys_id;
++            /* AFFINITY_INFO(affinity, 0). OFF is 1, ON_PENDING is 2. */
++            if (affinity && sdm835_psci(0xc4000004, affinity, 0) == 1)
++                off |= arm_smp_cpu_bit(affinity);
++        }
++        if (off == expected) {
++            sony_return_record(off);
++            return;
++        }
++        __asm__ volatile("yield");
++    } while (sony_return_counter() - start < limit);
++    sony_return_reset();
++}
++#endif

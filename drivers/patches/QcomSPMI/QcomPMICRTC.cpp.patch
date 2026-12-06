@@ -1,0 +1,51 @@
+--- a/drivers/bus/QcomSPMI/QcomPMICRTC.cpp
++++ b/drivers/bus/QcomSPMI/QcomPMICRTC.cpp
+@@ -3,6 +3,7 @@
+ #include "QcomSPMI.h"
+ #include <IOKit/IOLib.h>
+ #include <kern/clock.h>
++#include <string.h>
+ #define super IORTC
+ OSDefineMetaClassAndStructors(QcomPMICRTC, super);
+ 
+@@ -27,16 +28,37 @@
+         IOLog("QcomPMICRTC: PM8998 boot sample unavailable; IORTC not published\n");
+         return false;
+     }
+-    fCalendar.set(seconds, 0, uptime);
++    UInt64 utcOffset = 0;
++    bool hasOffset = false;
++    if (auto *dtProvider = spmi->getProvider()) {
++        if (auto *offsetData = OSDynamicCast(OSData, dtProvider->getProperty("qcom,pmic-rtc-utc-offset"))) {
++            if (offsetData->getLength() == sizeof(utcOffset)) {
++                memcpy(&utcOffset, offsetData->getBytesNoCopy(), sizeof(utcOffset));
++                if (static_cast<UInt64>(seconds) <= UINT64_MAX - utcOffset) {
++                    hasOffset = true;
++                }
++            }
++        }
++    }
++    UInt64 calendarSeconds = hasOffset ? (static_cast<UInt64>(seconds) + utcOffset) : static_cast<UInt64>(seconds);
++    fCalendar.set(calendarSeconds, 0, uptime);
+     setProperty("RTCSource", "PM8998-SPMI-counter/XNU-uptime");
+     setProperty("RTCRawBootSeconds", seconds, 32);
+     setProperty("RTCPersistentSetSupported", false);
+     setProperty("RTCAlarmSupported", false);
+-    setProperty("RTCVendorOffsetImported", false);
++    setProperty("RTCVendorOffsetImported", hasOffset);
++    if (hasOffset) {
++        setProperty("RTCVendorOffsetSeconds", utcOffset, 64);
++    }
+     registerService();
+     // Publish the real provider only after its clock backend is ready.
+     publishResource("IORTC", this);
+-    IOLog("QcomPMICRTC: IORTC ready, raw PMIC seconds=%u (vendor UTC offset not imported)\n", seconds);
++    if (hasOffset) {
++        IOLog("QcomPMICRTC: IORTC ready, raw PMIC seconds=%u utc_offset=%llu calendar_seconds=%llu\n",
++              seconds, (unsigned long long)utcOffset, (unsigned long long)calendarSeconds);
++    } else {
++        IOLog("QcomPMICRTC: IORTC ready, raw PMIC seconds=%u (vendor UTC offset not imported)\n", seconds);
++    }
+     return true;
+ }
+ 

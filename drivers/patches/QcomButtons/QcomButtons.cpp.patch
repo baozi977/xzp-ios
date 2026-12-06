@@ -1,0 +1,14 @@
+--- a/drivers/input/QcomButtons/QcomButtons.cpp
++++ b/drivers/input/QcomButtons/QcomButtons.cpp
+@@ -69,7 +69,10 @@
+ void QcomButtons::timerAction(OSObject *owner,IOTimerEventSource *) { static_cast<QcomButtons *>(owner)->sample(); }
+ bool QcomButtons::send(UInt8 value) {
+     if (fReportBuffer->writeBytes(0,&value,1)!=1 || handleReport(fReportBuffer,kIOHIDReportTypeInput,0)!=kIOReturnSuccess) return false;
+-    if (fTrace && value!=fReport) kprintf("QcomButtons: HID input 0x%x -> 0x%x\n",fReport,value);
++    if (fTrace && value!=fReport) {
++        kprintf("QcomButtons: HID input 0x%x -> 0x%x\n",fReport,value);
++        IOLog("QcomButtons: HID input 0x%x -> 0x%x\n",fReport,value);
++    }
+     fReport=value;setProperty("ButtonInputReports",++fInputReports,64);
+     if (fDiagnosticEnabled && !fDiagnosticActive && !(value&1)) setProperty("HIDDiagnosticLastReleased",true);
+     return true;

@@ -1,0 +1,14 @@
+--- a/kernel/osfmk/kern/sched_prim.c
++++ b/kernel/osfmk/kern/sched_prim.c
+@@ -7646,7 +7646,11 @@
+  *	disabling preemption for long periods.
+  */
+ 
++#if defined(ARM64_BOARD_CONFIG_SDM835)
++#define THREAD_UPDATE_SIZE              32
++#else
+ #define THREAD_UPDATE_SIZE              128
++#endif
+ 
+ static thread_t thread_update_array[THREAD_UPDATE_SIZE];
+ static uint32_t thread_update_count = 0;

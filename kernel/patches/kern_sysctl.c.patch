@@ -1,0 +1,22 @@
+--- a/kernel/bsd/kern/kern_sysctl.c
++++ b/kernel/bsd/kern/kern_sysctl.c
+@@ -6300,3 +6300,19 @@
+ extern uint32_t disable_vm_sanitize_telemetry;
+ SYSCTL_UINT(_debug, OID_AUTO, disable_vm_sanitize_telemetry, CTLFLAG_RW | CTLFLAG_LOCKED /*| CTLFLAG_MASKED*/, &disable_vm_sanitize_telemetry, 0, "disable VM API sanitization telemetry");
+ #endif
++
++#if defined(ARM64_BOARD_CONFIG_SDM835)
++extern kern_return_t sony_loader_return_request(void);
++static int sony_loader_return_sysctl SYSCTL_HANDLER_ARGS
++{
++#pragma unused(arg1, arg2)
++    int value = 0;
++    int error = sysctl_handle_int(oidp, &value, 0, req);
++    if (error || !req->newptr) return error;
++    if (value != 1) return EINVAL;
++    kern_return_t result = sony_loader_return_request();
++    return result == KERN_SUCCESS ? 0 : result == KERN_NOT_SUPPORTED ? ENOTSUP : EBUSY;
++}
++SYSCTL_PROC(_debug, OID_AUTO, sony_loader_return, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
++    0, 0, sony_loader_return_sysctl, "I", "Root request for temporary Sony loader return");
++#endif

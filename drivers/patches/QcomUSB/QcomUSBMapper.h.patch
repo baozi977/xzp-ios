@@ -1,0 +1,10 @@
+--- a/drivers/usb/QcomUSB/QcomUSBMapper.h
++++ b/drivers/usb/QcomUSB/QcomUSBMapper.h
+@@ -30,6 +30,7 @@
+     // owner. create performs the register snapshot after real NoC/BCR checks.
+     static bool captureConfiguration(IOService *,unsigned);
+     static bool bootConfiguration(IOService *);
++    static bool sonyPhysicalConfiguration(IOService *, unsigned);
+     static bool bypassCaptureConfiguration(IOService *,unsigned,SMMU::BypassMode * = nullptr);
+     static bool bypassConfiguration(IOService *,unsigned,SMMU::BypassHandoff &);
+     static IOReturn captureBypass(const Resources &,IOService *,unsigned);

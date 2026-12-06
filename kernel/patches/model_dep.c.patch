@@ -1,0 +1,13 @@
+--- a/kernel/osfmk/arm/model_dep.c
++++ b/kernel/osfmk/arm/model_dep.c
+@@ -1297,6 +1297,10 @@
+ 	bool found_SIGPdebug = false;
+ 
+ 	while (os_atomic_load_exclusive(&mp_kdp_trap, acquire) != 0) {
++#if defined(ARM64_BOARD_CONFIG_SDM835)
++		extern void sony_smp_return_poll(void);
++		sony_smp_return_poll();
++#endif
+ 		found_mp_kdp_trap = true;
+ 		if (check_SIGPdebug && cpu_has_SIGPdebug_pending()) {
+ 			found_SIGPdebug = true;

@@ -1,0 +1,34 @@
+--- a/kernel/osfmk/arm/machine_routines_common.c
++++ b/kernel/osfmk/arm/machine_routines_common.c
+@@ -33,6 +33,7 @@
+ #include <arm/cpu_data.h>
+ #include <arm/cpu_data_internal.h>
+ #include <arm/misc_protos.h>
++#include <kern/backtrace.h>
+ #include <arm/machdep_call.h>
+ #include <arm/machine_routines.h>
+ #include <arm/rtclock.h>
+@@ -998,6 +999,23 @@
+ 		}
+ #endif // CONFIG_CPU_COUNTERS
+ 
++#if defined(ARM64_BOARD_CONFIG_SDM835)
++        extern void xzpios_m1_log_putc(char);
++#if CONFIG_SCHED_CLUTCH && defined(SCHED_PSET_TLOCK)
++        extern void sony_clutch_maintenance_panic_sample(void);
++        if (!is_int_handler) sony_clutch_maintenance_panic_sample();
++#endif
++        uintptr_t frames[12];
++        backtrace_info_t info = BTI_NONE;
++        unsigned frame_count = backtrace(frames, sizeof(frames) / sizeof(frames[0]), NULL, &info);
++        for (unsigned i = 0; i < frame_count; ++i) {
++            char line[64];
++            int length = snprintf(line, sizeof(line), "\nSONY_IRQ_HYGIENE_FRAME index=%u lr=%llx\n",
++                i, (unsigned long long)frames[i]);
++            if (length > 0 && length < (int)sizeof(line))
++                for (int j = 0; j < length; ++j) xzpios_m1_log_putc(line[j]);
++        }
++#endif
+ 		if (is_int_handler) {
+ 			panic("Processing of an interrupt (type = %u, handler address = %p, vector = %p) "
+ 			    "took %llu nanoseconds (start = %llu, now = %llu, timeout = %llu ns%s)",

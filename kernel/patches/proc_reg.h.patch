@@ -1,0 +1,13 @@
+--- a/kernel/osfmk/arm64/proc_reg.h
++++ b/kernel/osfmk/arm64/proc_reg.h
+@@ -1249,7 +1249,9 @@
+ 
+ #endif /* HAS_FEAT_XS */
+ 
+-#if HAS_UCNORMAL_MEM || APPLEVIRTUALPLATFORM
++/* SDM835 CPU-renderable real-time RAM uses architectural Normal NC.
++ * Keep Device attributes for VM_WIMG_IO and peripheral MMIO. */
++#if HAS_UCNORMAL_MEM || APPLEVIRTUALPLATFORM || defined(ARM64_BOARD_CONFIG_SDM835)
+ #define CACHE_ATTRINDX_RT CACHE_ATTRINDX_WRITECOMB
+ #else
+ #define CACHE_ATTRINDX_RT CACHE_ATTRINDX_DISABLE

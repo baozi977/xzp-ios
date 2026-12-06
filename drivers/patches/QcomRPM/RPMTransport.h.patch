@@ -1,0 +1,16 @@
+--- a/drivers/power/QcomRPM/RPMTransport.h
++++ b/drivers/power/QcomRPM/RPMTransport.h
+@@ -239,10 +239,12 @@
+         if (!openAckObserved) return false;
+         word = openAckWord; return true;
+     }
+-    Status initialize(IO access, uint32_t ramSize) {
++    Status initialize(IO access, uint32_t ramSize, uint32_t nextMessageID=1) {
++        if(!nextMessageID)return Invalid;
+         const auto status=locate(access,ramSize); if(status!=OK)return status;
+         uint32_t th,tt,rh,rt;
+         if (!cursor(tx,th,tt) || !cursor(rx,rh,rt) || th || tt || rh || rt) return Stale;
++        messageID=nextMessageID-1;
+         mapped = true;
+         // Caller owns the cold HLOS transport. Dirty cursors are evidence of
+         // another epoch/producer, never permission to reset its FIFO state.

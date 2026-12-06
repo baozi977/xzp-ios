@@ -1,0 +1,27 @@
+--- a/kernel/osfmk/kern/debug.c
++++ b/kernel/osfmk/kern/debug.c
+@@ -65,6 +65,7 @@
+ #include <kern/percpu.h>
+ #include <kern/spl.h>
+ #include <kern/thread.h>
++#include <kern/backtrace.h>
+ #include <kern/assert.h>
+ #include <kern/sched_prim.h>
+ #include <kern/socd_client.h>
+@@ -1458,7 +1459,15 @@
+ 		paniclog_append_noflush("\n");
+ #if (DEVELOPMENT || DEBUG) && defined(ARM64_BOARD_CONFIG_SDM835)
+ 		{ int enabled=0; PE_parse_boot_argn("sony_return_on_panic",&enabled,sizeof(enabled));
+-		  if(enabled==1){paniclog_append_noflush("XZPIOS_DIAGNOSTIC_PANIC_RETURN\n");paniclog_flush();extern void xzpios_m1_return(void);xzpios_m1_return();} }
++		  if(enabled==1){
++        uintptr_t sony_frames[24];
++        backtrace_info_t sony_info=BTI_NONE;
++        unsigned sony_count=backtrace(sony_frames,24,NULL,&sony_info);
++        paniclog_append_noflush("SONY_PANIC_BACKTRACE count=%u info=%x\n",sony_count,(unsigned)sony_info);
++        for(unsigned sony_i=0;sony_i<sony_count;sony_i++)
++            paniclog_append_noflush("SONY_PANIC_FRAME index=%u pc=%p\n",sony_i,(void *)sony_frames[sony_i]);
++        paniclog_append_noflush("XZPIOS_DIAGNOSTIC_PANIC_RETURN\n");
++        paniclog_flush();extern void xzpios_m1_return(void);xzpios_m1_return();} }
+ #endif
+ 	}
+ #if defined(__x86_64__)

@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: MIT
+// Template placeholder for per-device UFS block extents of /data/xzpios/ios18-dual-24g.apfs.
+// Never reuse extent tables across different devices or re-provisioned files.
+// Generate SonyFiles.h and SonyFixture.h on the target device via scripts/provision_phone_linux.py.
+#pragma once
+STATIC VOID SonyFillFiles(SONY_UFS_CONTEXT *C) {
+  C->FileCount = 0;
+  C->ExtentCount = 0;
+}

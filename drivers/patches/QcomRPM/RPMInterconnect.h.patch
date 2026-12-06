@@ -1,0 +1,70 @@
+--- a/drivers/power/QcomRPM/RPMInterconnect.h
++++ b/drivers/power/QcomRPM/RPMInterconnect.h
+@@ -16,8 +16,32 @@
+     {0x2102,0x766c7362,24,false},  // SNOC -> BIMC slave
+     {0x2103,0x73616d62,3,false},   // SNOC -> BIMC master
+     {0x2104,0x766c7362,0,false},   // EBI slave
++    // Optional Sony scm_pas path, Linux topology Crypto0(55) -> EBI(512).
++    // Wire IDs below are RPM ICB IDs, distinct from Linux topology IDs.
++    {0x2003,0x72676761,2,true},    // A2NoC aggr2, kHz
++    {0x2200,0x73616d62,23,false},  // Crypto0 master
++    // Crypto virtual slave207 is AP-owned; it has no remote RPM vote.
++    {0x2202,0x73616d62,145,false}, // Crypto virtual -> A2NoC master
++    {0x2203,0x766c7362,143,false}, // A2NoC -> SNOC slave
++    {0x2204,0x73616d62,112,false}, // A2NoC -> SNOC master
+ };
++constexpr unsigned RPMUSBBusResourceCount=8;
+ constexpr unsigned RPMBusResourceCount=sizeof(rpmBusResources)/sizeof(rpmBusResources[0]);
++// Slots1..6 are controller voters for voltage/domain resources. Bus slot5
++// was unused; reserve it for SCM/PAS, independently of GPU rendering slot12.
++constexpr unsigned ScmPasBusConsumer=5;
++inline bool scmPasBusResource(uint32_t id) {
++    return id==0x2001 || id==0x2002 || id==0x2003 || id==0x2102 || id==0x2103 || id==0x2104 ||
++        id==0x2200 || id==0x2202 || id==0x2203 || id==0x2204;
++}
++inline bool rpmBusConsumerAllowed(unsigned consumer,uint32_t id,bool scmConfigured) {
++    if(consumer==10) {
++        for(unsigned i=0;i<RPMUSBBusResourceCount;++i)if(rpmBusResources[i].id==id)return true;
++        return false;
++    }
++    if(consumer==12)return id==0x2002 || id==0x2104;
++    return consumer==ScmPasBusConsumer && scmConfigured && scmPasBusResource(id);
++}
+ class RPMInterconnect {
+     struct Resource {
+         uint64_t maximum=0, floor[2]{}, requested[2][16]{}, applied[2]{};
+@@ -33,9 +57,10 @@
+ public:
+     template<class Send> Status activate(Send send) {
+         if(handoffFault)return Stale;
+-        for(const auto &r:resources)if(!r.maximum)return Unsupported;
++        if(!configurationComplete())return Unsupported;
+         for(;handoffNext<2*RPMBusResourceCount;++handoffNext) {
+             const auto &r=rpmBusResources[handoffNext/2];
++            if(!resources[handoffNext/2].maximum)continue;
+             const auto status=vote(r.id,handoffNext%2,0,r.clock,0,send);
+             if(status!=OK) {
+                 if(status==TimedOut || status==Stale || status==Failed)handoffFault=true;
+@@ -45,11 +70,21 @@
+         return OK;
+     }
+     bool handoffReady() const {return !handoffFault && handoffNext==2*RPMBusResourceCount;}
++    unsigned configuredCount() const {
++        unsigned count=0;for(const auto &r:resources)count+=r.maximum!=0;return count;
++    }
++    bool configurationComplete() const {
++        for(unsigned i=0;i<RPMUSBBusResourceCount;++i)if(!resources[i].maximum)return false;
++        const auto count=configuredCount();
++        return count==RPMUSBBusResourceCount || count==RPMBusResourceCount;
++    }
+     const char *name(uint32_t id) const {
+         const int i=index(id);
+         static const char *const names[]={"A1NoC requested Hz","SNOC requested Hz","BIMC requested Hz",
+             "A1NoC-SNOC slave average B/s","A1NoC-SNOC master average B/s","SNOC-BIMC slave average B/s",
+-            "SNOC-BIMC master average B/s","EBI average B/s"};
++            "SNOC-BIMC master average B/s","EBI average B/s",
++            "A2NoC requested Hz","Crypto0 master average B/s",
++            "Crypto-A2NoC master average B/s","A2NoC-SNOC slave average B/s","A2NoC-SNOC master average B/s"};
+         return i>=0 && resources[i].maximum ? names[i] : nullptr;
+     }
+     bool configure(uint32_t id, uint64_t maximum, uint64_t activeFloor, uint64_t sleepFloor) {

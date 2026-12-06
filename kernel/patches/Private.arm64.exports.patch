@@ -1,0 +1,12 @@
+--- a/kernel/config/Private.arm64.exports
++++ b/kernel/config/Private.arm64.exports
+@@ -147,6 +147,9 @@
+ #if ARM64_BOARD_CONFIG_SDM835
+ _sony_m2_image_open
+ _sony_m2_image_read
++_sony_m2_image_write
++_sony_m2_image_sync
++_sony_m2_image_bytes
+ #endif
+ 
+ #if ARM64_BOARD_CONFIG_SDM835

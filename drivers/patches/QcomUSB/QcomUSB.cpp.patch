@@ -1,0 +1,115 @@
+--- a/drivers/usb/QcomUSB/QcomUSB.cpp
++++ b/drivers/usb/QcomUSB/QcomUSB.cpp
+@@ -2,6 +2,8 @@
+ #include "QcomUSB.h"
+ #include "QcomUSBMapper.h"
+ #include "USBDirectDMA.h"
++#include "SonyUsbFirmwareProof.h"
++#include "SonyUsbRetained.h"
+ #include "USBIODMA.h"
+ #include <IOKit/IOLib.h>
+ #include <IOKit/IOMessage.h>
+@@ -62,12 +64,29 @@
+         auto *configuration=OSDynamicCast(OSData,bus->fPlatform->getProperty("configuration-string"));
+         if (configuration && !setProperty("configuration-string",configuration)) return false;
+         int console = 0;
+-        PE_parse_boot_argn("qcom.usb-cdc", &console, sizeof(console));
++        unsigned vendor = 0, product = 0;
++        static constexpr char sonyComposite[] = "sonyComposite";
++        const bool sony = bus->fPlatform->getProperty(SonyUsbDma::PolicyProperty);
++        const bool composite = sony && configuration && configuration->getLength() == sizeof(sonyComposite) &&
++            !memcmp(configuration->getBytesNoCopy(), sonyComposite, sizeof(sonyComposite));
++        if (sony && !composite) {
++            auto *identity = OSDynamicCast(OSData, bus->fPlatform->getProperty(SonyUsbDma::CdcIdentityProperty));
++            if (!identity || identity->getLength() != 8) return false;
++            const auto *bytes = static_cast<const uint8_t *>(identity->getBytesNoCopy());
++            vendor = QcomPower::le32(bytes);
++            product = QcomPower::le32(bytes + 4);
++            if (!vendor || vendor >= 0xffff || !product || product >= 0xffff) return false;
++            if (!setProperty("SonyUSBDiagnostic", true)) return false;
++            console = 1;
++        } else if (!sony) {
++            PE_parse_boot_argn("qcom.usb-cdc", &console, sizeof(console));
++            if (console == 1) {
++                PE_parse_boot_argn("qcom.usb-cdc-vid", &vendor, sizeof(vendor));
++                PE_parse_boot_argn("qcom.usb-cdc-pid", &product, sizeof(product));
++            }
++        }
+         if (!setProperty("USBDevicePersonality", console == 1 ? "CDCACM" : "Native")) return false;
+         if (console == 1) {
+-            unsigned vendor = 0, product = 0;
+-            PE_parse_boot_argn("qcom.usb-cdc-vid", &vendor, sizeof(vendor));
+-            PE_parse_boot_argn("qcom.usb-cdc-pid", &product, sizeof(product));
+             // Missing/invalid identity leaves the CDC personality selected;
+             // its start fails visibly rather than silently exposing Native.
+             if (!setProperty("USBConsoleVendorID", vendor, 32) ||
+@@ -347,7 +366,10 @@
+     if (USB::IOMemoryAPI::retirementReady(fMapper)) nub->dmaRetired();
+     // Never wait for a child stop while holding its work-loop gate. A native
+     // Family stop and the adapter's completion worker both need that gate.
+-    if (!nub->terminate(kIOServiceRequired | kIOServiceSynchronous) || nub->isOpen()) return false;
++    nub->waitQuiet(500 * kMillisecondScale);
++    if (!nub->terminate(kIOServiceRequired)) return false;
++    for (unsigned ms = 0; ms < 5000 && (nub->isOpen() || !nub->isInactive()); ms += 10) IOSleep(10);
++    if (nub->isOpen() || !nub->isInactive()) return false;
+     if (nub->getProvider() == this) nub->detach(this);
+     fNub = nullptr;
+     nub->release();
+@@ -444,7 +466,28 @@
+     // Even if a transient observation fault recovered to the same physical
+     // connection, a child may already have stopped on its closed admission
+     // stamp. Drain/recreate it instead of reopening that old controller.
++    const bool cycling = self->fSonyCycleDelay && !self->fSonyCycleFinished;
++    if (cycling && self->fRoles->current() == USB::Role::Device && !self->fSonyCycleAt)
++        self->fSonyCycleAt = ns + self->fSonyCycleDelay;
++    const bool detach = cycling && self->fSonyCycleAt && ns >= self->fSonyCycleAt &&
++        (!self->fSonyReattachAt || ns < self->fSonyReattachAt);
++    // Keep sampling real Type-C status. Only the explicit test delays role
++    // publication, so the normal stop path retires the live controller.
++    const bool testDetach = detach && observed == USB::Result::Success && signal.desired() == USB::Role::Device;
++    if (testDetach) signal = {};
+     auto result = self->fRoles->update(signal, ns / 1000, interrupted);
++    if (testDetach && !self->fSonyReattachAt && result == USB::Result::Success &&
++        self->fRoles->current() == USB::Role::None) {
++        UInt64 stopped = 0;
++        absolutetime_to_nanoseconds(mach_absolute_time(), &stopped);
++        self->fSonyReattachAt = stopped + 4000000000ULL;
++        IOLog("SONY_USB_RECONNECT_QUIESCED epoch=%llu\n", self->fRoles->epoch());
++    }
++    if (cycling && self->fSonyReattachAt && ns >= self->fSonyReattachAt &&
++        result == USB::Result::Success && self->fRoles->current() == USB::Role::Device) {
++        self->fSonyCycleFinished = true;
++        IOLog("SONY_USB_RECONNECT_REATTACHED epoch=%llu\n", self->fRoles->epoch());
++    }
+     if (self->fRoles->failed()) {
+         // Teardown may have closed admission while this transition was in
+         // flight. cleanup will prove halt and release, or pin the fault itself.
+@@ -659,8 +702,10 @@
+         const bool ownedSMMU=provider->getProperty("qcom,usb-smmu-handoff")!=nullptr;
+         const bool bypass=provider->getProperty(SMMU::BypassHandoffProperty)!=nullptr;
+         const bool physical=provider->getProperty(USB::FirmwarePhysical32Property)!=nullptr;
+-        if ((ownedSMMU && (bypass || physical)) || (bypass && physical) ||
+-            provider->getDeviceMemoryCount() != ((ownedSMMU || bypass || physical) ? 3u:2u)) goto fail;
++        const bool sony=provider->getProperty(SonyUsbDma::PolicyProperty)!=nullptr;
++        if ((sony && (ownedSMMU || bypass || physical)) ||
++            (ownedSMMU && (bypass || physical)) || (bypass && physical) ||
++            provider->getDeviceMemoryCount() != (sony ? SonyUsbRetained::MemoryCount : (ownedSMMU || bypass || physical) ? 3u : 2u)) goto fail;
+         auto *controllers = OSDynamicCast(OSArray, provider->getProperty("IOInterruptControllers"));
+         auto *specifiers = OSDynamicCast(OSArray, provider->getProperty("IOInterruptSpecifiers"));
+         if (!controllers || !specifiers || controllers->getCount()!=specifiers->getCount()) goto fail;
+@@ -671,7 +716,15 @@
+             SMMU::BypassHandoff handoff;
+             if(!QcomUSBMapper::bypassConfiguration(provider,fContract.addressBits,handoff))goto fail;
+         } else if (controllers->getCount()!=1 ||
++            (sony && !QcomUSBMapper::sonyPhysicalConfiguration(provider,fContract.addressBits)) ||
+             (physical && !QcomUSBMapper::firmwarePhysicalConfiguration(provider,fContract.addressBits))) goto fail;
++    }
++    if (auto *option = provider->getProperty("sony,maple-usb-reconnect-test")) {
++        auto *delay = OSDynamicCast(OSData, option);
++        if (!provider->getProperty(SonyUsbDma::PolicyProperty) || !delay || delay->getLength() != 4) goto fail;
++        const auto seconds = QcomPower::le32(static_cast<const UInt8 *>(delay->getBytesNoCopy()));
++        if (seconds < 100 || seconds > 200) goto fail;
++        fSonyCycleDelay = static_cast<UInt64>(seconds) * 1000000000;
+     }
+     fCoreMap = provider->mapDeviceMemoryWithIndex(0, kIOMapInhibitCache);
+     fScratchMap = provider->mapDeviceMemoryWithIndex(1, kIOMapInhibitCache);

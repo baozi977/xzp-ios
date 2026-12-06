@@ -1,0 +1,10 @@
+{
+  "native_memory_bytes": 1140850688,
+  "native_end": "0xe8000000",
+  "hardware_page_bytes": 4096,
+  "expected_vm_page_bytes": 16384,
+  "policy": "Unmodified arm_init chooses PAGE_MAX_SHIFT when memSize > 1 GiB",
+  "context_allocation_pages_4k": 7,
+  "context_alignment_bytes": 16384,
+  "kernel_and_apple_images_unchanged": true
+}

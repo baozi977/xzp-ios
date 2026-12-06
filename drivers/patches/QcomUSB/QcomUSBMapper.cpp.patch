@@ -1,0 +1,62 @@
+--- a/drivers/usb/QcomUSB/QcomUSBMapper.cpp
++++ b/drivers/usb/QcomUSB/QcomUSBMapper.cpp
+@@ -1,5 +1,8 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ #include "QcomUSBMapper.h"
++#include "SonyUsbDmaIsolation.h"
++#include "SonyUsbFirmwareProof.h"
++#include "SonyUsbRetained.h"
+ #include "USBMMIO.h"
+ #include "DMARetirement.h"
+ #include "USBDirectDMA.h"
+@@ -196,6 +199,50 @@
+     SMMU::IORTTopology route;USB::FirmwareController binding{};
+     return provider && topology(provider,route,&binding) && bootStopped(binding);
+ }
++bool QcomUSBMapper::sonyPhysicalConfiguration(IOService *provider, unsigned bits) {
++    if (!provider || bits != 32 || provider->getDeviceMemoryCount() != SonyUsbRetained::MemoryCount ||
++        provider->getProperty("iommu-parent") || provider->getProperty("dma-coherent"))
++        return false;
++    for (unsigned index = 0; index < SonyUsbRetained::RegionCount; ++index) {
++        const auto &region = SonyUsbRetained::Regions[index];
++        auto *memory = provider->getDeviceMemoryWithIndex(SonyUsbRetained::FirstRegion + index);
++        if (!memory || memory->getPhysicalAddress() != region.address || memory->getLength() != region.length)
++            return false;
++    }
++    auto *policy = OSDynamicCast(OSData, provider->getProperty(SonyUsbDma::PolicyProperty));
++    if (!policy || policy->getLength() != 4 ||
++        QcomPower::le32(static_cast<const uint8_t *>(policy->getBytesNoCopy())) != 1)
++        return false;
++    auto *core = provider->getDeviceMemoryWithIndex(0);
++    auto *scratch = provider->getDeviceMemoryWithIndex(1);
++    auto *smmu = provider->getDeviceMemoryWithIndex(2);
++    if (!core || core->getPhysicalAddress() != 0x0a800000 || core->getLength() != 0xcd00 ||
++        !scratch || scratch->getPhysicalAddress() != 0x0a8f8800 || scratch->getLength() != 0x400 ||
++        !smmu || smmu->getPhysicalAddress() != SonyUsbDma::ApertureBase ||
++        smmu->getLength() != SonyUsbDma::ApertureSize)
++        return false;
++    auto *controllers = OSDynamicCast(OSArray, provider->getProperty("IOInterruptControllers"));
++    auto *specifiers = OSDynamicCast(OSArray, provider->getProperty("IOInterruptSpecifiers"));
++    if (!controllers || controllers->getCount() != 1 || !controllers->getObject(0) ||
++        !specifiers || specifiers->getCount() != 1)
++        return false;
++    auto *source = OSDynamicCast(OSData, specifiers->getObject(0));
++    const auto *irq = source && source->getLength() == 8 ?
++        static_cast<const uint8_t *>(source->getBytesNoCopy()) : nullptr;
++    int type = -1;
++    if (!irq || QcomPower::le32(irq) != 163 || QcomPower::le32(irq + 4) != 0 ||
++        provider->getInterruptType(0, &type) != kIOReturnSuccess || type != kIOInterruptTypeEdge)
++        return false;
++    auto *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane);
++    if (!chosen) return false;
++    auto *data = OSDynamicCast(OSData, chosen->getProperty(SonyUsbDma::FirmwareProofProperty));
++    SonyUsbDma::FirmwareProof proof{};
++    if (data && data->getLength() == sizeof(proof))
++        memcpy(&proof, data->getBytesNoCopy(), sizeof(proof));
++    chosen->release();
++    return proof.valid();
++}
++
+ bool QcomUSBMapper::firmwarePhysicalConfiguration(IOService *provider,unsigned bits) {
+     SMMU::IORTTopology route;
+     if (bits!=32 || !bypassMetadata(provider,bits,route) ||

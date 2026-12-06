@@ -1,0 +1,16 @@
+--- a/drivers/power/QcomRPM/RPMResourceHandoff.h
++++ b/drivers/power/QcomRPM/RPMResourceHandoff.h
+@@ -20,9 +20,11 @@
+ template<class Transport,class Regulators,class Clocks,class Interconnect,class Preflight>
+ Status initializeRPMResources(Transport &transport,Regulators &regulators,
+     Clocks &clocks,Interconnect &interconnect,bool bus,Preflight preflight) {
+-    if(bus && (!clocks.configured() || !regulators.domainsConfigured()))return Unsupported;
+-    if(bus)for(unsigned i=0;i<3;++i)for(unsigned set=0;set<2;++set) {
++    if(bus && (!clocks.configured() || !regulators.domainsConfigured() || !interconnect.configurationComplete()))return Unsupported;
++    if(bus)for(unsigned i=0;i<RPMBusResourceCount;++i)for(unsigned set=0;set<2;++set) {
++        if(!rpmBusResources[i].clock)continue;
+         const auto &r=rpmBusResources[i];uint32_t request=0,cap=0;uint64_t floor=0,maximum=0;
++        if(interconnect.limit(r.id,true,maximum)==Unsupported)continue;
+         if(clocks.floor(r.type,r.resource,0x007a484b,set,request)!=OK || clocks.limit(r.type,r.resource,set,cap)!=OK ||
+             interconnect.floor(r.id,set,floor)!=OK || interconnect.limit(r.id,true,maximum)!=OK)return Unsupported;
+         if(floor!=uint64_t(request)*1000 || (cap && maximum>uint64_t(cap)*1000))return Invalid;

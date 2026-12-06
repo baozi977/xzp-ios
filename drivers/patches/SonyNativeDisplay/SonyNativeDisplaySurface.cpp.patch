@@ -1,0 +1,64 @@
+--- a/drivers/display/SonyNativeDisplay/SonyNativeDisplaySurface.cpp
++++ b/drivers/display/SonyNativeDisplay/SonyNativeDisplaySurface.cpp
+@@ -1,5 +1,7 @@
+ /* SPDX-License-Identifier: BSD-2-Clause */
+ #include "SonyNativeDisplaySurface.h"
++#include "SonySurfaceCoherence.h"
++#include "SonyPixels.h"
+ #include <IOKit/IOLib.h>
+ #include <kern/task.h>
+ 
+@@ -41,16 +43,48 @@
+     if (fDMA->getIOMemoryDescriptor() != memory || count != 1 || offset != allocation || segment.fLength != allocation ||
+         !Display::mappedRaster(mode, segment.fIOVMAddr, fRowBytes, allocation)) return fail(kIOReturnUnsupported);
+     fAddress = segment.fIOVMAddr;
+-    return synchronize();
++    return synchronize(false, nullptr);
+ }
+-bool SonyNativeDisplaySurface::synchronize() {
++bool SonyNativeDisplaySurface::synchronize(bool allowCoherentSkip, bool *outSkipped) {
++    if (outSkipped) *outSkipped = false;
+     if (!fPrepared || !fDMAPrepared || !fMemory) return fail(kIOReturnNotReady);
+-    auto status = fMemory->performOperation(kIOMemoryIncoherentIOFlush, 0, fImageBytes);
+-    if (status != kIOReturnSuccess) return fail(status);
++    const auto st = SonyCoherence::readSurfaceState(fSurface);
++    if (allowCoherentSkip && SonyCoherence::canSkipDisplayIOStore(st, fSynchronizedOnce, fLastCleanedUnlockSeed)) {
++        __asm__ volatile("dsb sy" ::: "memory");
++        fError = kIOReturnSuccess;
++        if (outSkipped) *outSkipped = true;
++        return true;
++    }
++    auto status = fMemory->performOperation(kIOMemoryIncoherentIOStore, 0, fImageBytes);
++    if (status != kIOReturnSuccess) { fSynchronizedOnce = false; return fail(status); }
++    __asm__ volatile("dsb sy" ::: "memory");
++    const auto after = SonyCoherence::readSurfaceState(fSurface);
++    if (st.valid && after.valid && st.writeLocks == 0 && after.writeLocks == 0 &&
++        st.seed == after.seed && st.unlockSeed == after.unlockSeed) {
++        fSynchronizedOnce = true;
++        fLastCleanedUnlockSeed = after.unlockSeed;
++    } else {
++        fSynchronizedOnce = false;
++    }
+     fError = kIOReturnSuccess; return true;
+ }
++bool SonyNativeDisplaySurface::readBgrInto(uint8_t *dst, size_t dstBytes, size_t dstStride, UInt32 width, UInt32 height, bool *outNonBlack) {
++    if (!dst || !fPrepared || !fDMAPrepared || !fMemory || fRowBytes < width * 4) return false;
++    if (fMemory->performOperation(kIOMemoryIncoherentIOFlush, 0, fImageBytes) != kIOReturnSuccess) return false;
++    auto *mapping = fMemory->createMappingInTask(kernel_task, 0, kIOMapAnywhere | kIOMapReadOnly, 0, fImageBytes);
++    if (!mapping) return false;
++    const bool mappedOk = mapping->getLength() >= fImageBytes;
++    const int conv = mappedOk ? SonyConvertBgrEx(
++        dst, dstBytes, dstStride,
++        reinterpret_cast<const unsigned char *>(mapping->getVirtualAddress()),
++        size_t(fImageBytes), size_t(fRowBytes),
++        width, height, outNonBlack) : -1;
++    mapping->release();
++    return conv == 0;
++}
+ OSData *SonyNativeDisplaySurface::copyPixels() {
+-    if (!fHardwareReading || !synchronize()) return nullptr;
++    if (!fHardwareReading || !fPrepared || !fDMAPrepared || !fMemory ||
++        fMemory->performOperation(kIOMemoryIncoherentIOFlush, 0, fImageBytes) != kIOReturnSuccess) return nullptr;
+     auto *mapping = fMemory->createMappingInTask(kernel_task, 0, kIOMapAnywhere | kIOMapReadOnly, 0, fImageBytes);
+     if (!mapping) return nullptr;
+     auto *pixels = mapping->getLength() >= fImageBytes ?

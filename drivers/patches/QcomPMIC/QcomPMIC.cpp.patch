@@ -1,0 +1,31 @@
+--- a/drivers/power/QcomPMIC/QcomPMIC.cpp
++++ b/drivers/power/QcomPMIC/QcomPMIC.cpp
+@@ -5,6 +5,7 @@
+ #include <IOKit/IOPlatformExpert.h>
+ #include <IOKit/pwr_mgt/IOPM.h>
+ #include <machine/machine_routines.h>
++#include <pexpert/pexpert.h>
+ #define super IOInterruptController
+ OSDefineMetaClassAndStructors(QcomPMIC, super);
+ namespace {
+@@ -23,6 +24,7 @@
+ }
+ bool QcomPMIC::start(IOService *provider) {
+     if (!super::start(provider)) return false;
++    { UInt32 trace=0; PE_parse_boot_argn("input-report-trace",&trace,sizeof(trace)); fTrace=trace!=0; }
+     fSPMI=OSDynamicCast(QcomSPMI,provider);
+     if (!fSPMI) goto fail;
+     fBus.spmi=fSPMI;
+@@ -305,6 +307,12 @@
+         if (status&~ownedMask(i)) { fault(); return; }
+         if (!(status&bit)) continue;
+         handled=true;
++        if (fTrace && fDrainLogged < 32) {
++            ++fDrainLogged;
++            IOLog("QcomPMIC: drain irq sid=%u periph=0x%x bit=%u apid=%u reg=%u en=%u\n",
++                  e.irq.sid, e.irq.peripheral, e.irq.bit, e.apid,
++                  v.interruptRegistered ? 1u : 0u, e.enabled ? 1u : 0u);
++        }
+         bool level=!(e.irq.trigger&3);
+         if ((!v.interruptRegistered || !e.enabled || level) && !hw.mask(e.irq)) { fault(); return; }
+         fSPMI->irqClear(e.apid,bit);

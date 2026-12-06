@@ -1,0 +1,11 @@
+--- a/drivers/power/QcomPMIC/QcomPMIC.h
++++ b/drivers/power/QcomPMIC/QcomPMIC.h
+@@ -23,6 +23,8 @@
+     QcomPMICInput::Button fButtons[3] = {};
+     PMICUSB::Config fUSBConfig{};
+     IOService *fUSBClient = nullptr;
++    bool fTrace = false;
++    unsigned fDrainLogged = 0;
+     struct Bus {
+         QcomSPMI *spmi = nullptr;
+         IOReturn error = kIOReturnSuccess;

@@ -1,0 +1,129 @@
+--- a/drivers/display/SonyNativeDisplay/SonyNativeDisplay.h
++++ b/drivers/display/SonyNativeDisplay/SonyNativeDisplay.h
+@@ -9,7 +9,11 @@
+ #include <IOKit/IOTimerEventSource.h>
+ #include <IOKit/IODeviceMemory.h>
+ #include "DisplayProtocol.h"
++#include "SonyDisplayCadence.h"
+ #include "SonyPanelTransport.h"
++#include "SonyBootProgress.h"
++#include "SonyCompletedFrame.h"
++#include "SonyCompletedFrameBuffer.h"
+ #include <DisplayBacklight.h>
+ #include <DisplayLeaseHistory.h>
+ #include <DisplayTimeline.h>
+@@ -18,6 +22,8 @@
+ #include "DisplayPrepareSlot.h"
+ #include "DisplayInterruptDispatch.h"
+ #include "DisplayIdleMappings.h"
++#include "SonySurfaceMapCache.h"
++#include "SonySwapMetrics.h"
+ class SonyNativeDisplayMapper;
+ 
+ class SonyNativeDisplay : public IOMobileFramebufferLegacy {
+@@ -66,14 +72,38 @@
+         void delay(unsigned us){IODelay(us);}
+         void barrier(){__asm__ volatile("dsb sy":::"memory");}
+     } sonyIO;
++    UInt32 sonyReadbackLogs=0;
++    UInt32 sonyPowerTraceLogs=0;
+     IOMemoryMap *sonyPanelMap=nullptr;
+     IODeviceMemory *sonyPanelMemory=nullptr;
+     IOTimerEventSource *sonyClock=nullptr;
+     bool sonyClockAdded=false,sonyInCompletion=false;
+     uint64_t sonyFrames=0,sonyLastHashTime=0,sonyLastCostTime=0;
+     UInt32 sonySourceID=0,sonySequence=0,sonyIntent=0;
++    IOSurface *sonyPendingSurface=nullptr;
++    SonyPanel::AsyncState sonyAsyncTransfer{};
++    uint8_t *sonyBgrStaging=nullptr;
++    uint8_t *sonyFallbackRow=nullptr;
++    bool sonyStagingNonBlack=false;
++    uint64_t sonyLastDrainNs=0,sonyLastPresentNs=0,sonyLastHashNs=0;
++    Display::SonySurfaceMapCache<IOSurface,IOMemoryDescriptor,IOMemoryMap,8> surfaceMapCache;
++    Display::SonySwapMetrics<512> sonySwapMetrics;
++    void emitSwapMetrics(uint64_t nowNs, bool force = false);
+     static void sonyPoll(OSObject *,IOTimerEventSource *);
+-    bool sonyPresent(bool visible);
++    bool sonyPresent(bool visible, bool captureEvidence = false);
++    SonyBoot::ProgressRelay bootProgress;
++    uint64_t bootProgressFrames=0;
++    void presentBootProgress();
++    IODeviceMemory *sonyCompletedMemory=nullptr;
++    IOMemoryMap *sonyCompletedMap=nullptr;
++    void *sonyCompletedStaging=nullptr;
++    UInt32 sonyCompletedEpoch=0;
++    UInt64 sonyCompletedLastAttemptNs=0;
++    uint8_t sonyCompletedRun[16]{};
++    char sonyCompletedRunHex[33]{};
++    bool configureCompletedFrame(IOService *);
++    void captureCompletedFrame(IOSurface *);
++
+     Display::Mode mode;
+     Display::PlatformContract contract;
+     IOMemoryMap *mdpMap, *scanoutMap;
+@@ -131,6 +161,7 @@
+     uint64_t stagedAddress = 0, directFrames = 0;
+     uint32_t stagedRowBytes = 0;
+     bool directRequested = false, directReady = false, stagedExposed = false, directQuarantined = false;
++    bool directGpuActive = false;
+     bool configure(IOService *);
+     bool publishDisplayProperties();
+     bool configureBacklight(IOService *);
+@@ -182,5 +213,57 @@
+         ChangedLayers = 0x318, ReadyLayers = 0x31c, RequestLinks = 0xc00,
+         SourceRects = 0x11, DestinationRects = 0x51
+     };
++    bool sonyCompletedCaptured = false;
++    bool sonyCaptureNextFrame = false;
++    int sonyDisplayCtlMajor = -1;
++    void *sonyDisplayCtlNode = nullptr;
++    bool sonyDisplayCtlDeferredLogged = false;
++    SonyDisplay::CadenceTracker sonyCadence{};
++    void registerDisplayControlNode() __attribute__((noinline));
++    void unregisterDisplayControlNode() __attribute__((noinline));
++    void emitAndResetCadence(bool hardReset) __attribute__((noinline));
++    bool captureSurfaceNow(SonyNativeDisplaySurface *surf) __attribute__((noinline));
++    static IOReturn displayCtlAction(OSObject *, void *, void *, void *, void *);
++    bool directAsyncPending = false;
++    uint64_t directKickTicks = 0;
++    uint64_t directStageNs = 0;
++    uint64_t directKickGateNs = 0;
++    uint64_t directPendingFrame = 0;
++    uint64_t directDoneSumUs = 0;
++    uint64_t directKickGateSumUs = 0, directCompGateSumUs = 0;
++    uint32_t directDoneCount = 0;
++    uint32_t directDoneMinUs = 0xffffffffu;
++    uint32_t directDoneMaxUs = 0;
++    bool propGpuScanoutActiveValid = false, propGpuScanoutActive = false;
++    bool propGpuScanoutAddrValid = false;
++    uint64_t propGpuScanoutAddr = 0;
++    bool propShadowCacheDirect = false;
++    bool teKickAllowed = false;
++    uint64_t pendingReadySinceTicks = 0;
++    uint64_t teFallbackTicks = 0;
++    uint64_t teGatedDeferredCount = 0;
++    uint64_t teFallbackKickCount = 0;
++    bool hwTeActive = false;
++    SonyPanel::HwTeProbeResult hwTeProbeResult{};
++    uint32_t hwTeGpio10Orig = 0;
++    bool hwTeGpio10Modified = false;
++    bool displaySyncSkipEnabled = true;
++    uint64_t displaySyncSkips = 0, displaySyncRuns = 0;
++    uint64_t effectiveRefreshPeriodNs = 1000000000ULL / 60ULL;
++    uint64_t effectiveRefreshTicks = 0;
++    uint64_t lastTeTicks = 0;
++    uint64_t teLeadWindowTicks = 0;
++    uint64_t tePollCoarseLeadTicks = 0;
++    uint64_t vblDeltaMinUs = 0xffffffffu, vblDeltaMaxUs = 0, vblDeltaSumUs = 0, vblDeltaOutliers = 0;
++    uint32_t vblDeltaCount = 0;
++    void configureVblPhaseTimings() __attribute__((noinline));
++    uint32_t nextPollTimeoutUs(uint64_t nowTicks) const;
++    void setDirectScanoutProperties(bool active, uint64_t address);
++    void pollDirectAsyncSwap(bool forceDrain);
++    void completeDirectAsyncSwap(bool ok);
++public:
++    static int sonyDisplayCtlOpen(dev_t, int, int, struct proc *);
++    static int sonyDisplayCtlClose(dev_t, int, int, struct proc *);
++    static int sonyDisplayCtlWrite(dev_t, struct uio *, int);
+ };
+ #endif

@@ -1,0 +1,48 @@
+--- a/kernel/osfmk/arm64/sleh.c
++++ b/kernel/osfmk/arm64/sleh.c
+@@ -1840,6 +1840,35 @@
+ TUNABLE_WRITEABLE(int, panic_on_jit_guard, "panic_on_jit_guard", 0);
+ #endif /* MACH_ASSERT */
+ 
++
++
++#if defined(ARM64_BOARD_CONFIG_SDM835)
++extern void sony_rt_memory_dump(void);
++static void
++sony_rt_memory_fault(arm_saved_state_t *state, uint64_t esr, vm_offset_t far)
++{
++    static unsigned count;
++    if (__atomic_fetch_add(&count, 1, __ATOMIC_RELAXED) >= 4) return;
++    uint64_t saved_par, par_read, par_write, mair, tcr, ttbr0, sctlr;
++    /* PAR_EL1 is per CPU. Preserve it and prevent migration across translation.
++     * AT only queries the current EL0 translation; it does not read user bytes. */
++    disable_preemption();
++    __asm__ volatile("mrs %0,par_el1\n\t"
++                     "at s1e0r,%7\n\tisb\n\tmrs %1,par_el1\n\t"
++                     "at s1e0w,%7\n\tisb\n\tmrs %2,par_el1\n\t"
++                     "mrs %3,mair_el1\n\tmrs %4,tcr_el1\n\t"
++                     "mrs %5,ttbr0_el1\n\tmrs %6,sctlr_el1\n\t"
++                     "msr par_el1,%0\n\tisb"
++                     : "=&r"(saved_par), "=&r"(par_read), "=&r"(par_write),
++                       "=&r"(mair), "=&r"(tcr), "=&r"(ttbr0), "=&r"(sctlr)
++                     : "r"((uint64_t)far) : "memory");
++    enable_preemption();
++    kprintf("SONY_USER_ALIGN_FAULT task=%llx pc=%llx esr=%llx far=%llx par_read=%llx par_write=%llx mair=%llx tcr=%llx ttbr0=%llx sctlr=%llx original_exception_preserved=1\n",
++            (uint64_t)current_task(), get_saved_state_pc(state), esr,
++            (uint64_t)far, par_read, par_write, mair, tcr, ttbr0, sctlr);
++    sony_rt_memory_dump();
++}
++#endif
+ 
+ static void
+ handle_user_abort(arm_saved_state_t *state, uint64_t esr, vm_offset_t fault_addr,
+@@ -1974,6 +2003,9 @@
+ 	}
+ #endif
+ 
++#if defined(ARM64_BOARD_CONFIG_SDM835)
++	if (codes[0] == EXC_ARM_DA_ALIGN) sony_rt_memory_fault(state, esr, fault_addr);
++#endif
+ 	codes[1] = fault_addr;
+ #if __has_feature(ptrauth_calls)
+ 	bool is_data_abort = (ESR_EC(esr) == ESR_EC_DABORT_EL0);

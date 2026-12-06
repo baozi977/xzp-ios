@@ -1,0 +1,46 @@
+--- a/kernel/bsd/kern/kern_descrip.c
++++ b/kernel/bsd/kern/kern_descrip.c
+@@ -122,6 +122,8 @@
+ #if CONFIG_MACF
+ #include <security/mac_framework.h>
+ #endif
++#include <sys/content_protection.h>
++#include <pexpert/pexpert.h>
+ 
+ #include <stdbool.h>
+ #include <os/atomic_private.h>
+@@ -4369,6 +4371,15 @@
+ 				error = ENOTSUP;
+ 			}
+ 		}
++		if ((error == ENOTSUP || error == EOPNOTSUPP) &&
++		    !(vfs_flags(vnode_mount(vp)) & MNT_CPROTECT)) {
++			int sony_m2_persist = 0;
++			if (PE_parse_boot_argn("sony_m2_persist", &sony_m2_persist, sizeof(sony_m2_persist)) &&
++			    sony_m2_persist == 1) {
++				*retval = PROTECTION_CLASS_D;
++				error = 0;
++			}
++		}
+ 
+ 		vnode_put(vp);
+ 		break;
+@@ -4405,6 +4416,18 @@
+ 		VATTR_SET(&va, va_dataprotect_class, tmp);
+ 
+ 		error = VNOP_SETATTR(vp, &va, ctx);
++		if ((error == ENOTSUP || error == EOPNOTSUPP) &&
++		    !(vfs_flags(vnode_mount(vp)) & MNT_CPROTECT)) {
++			int sony_m2_persist = 0;
++			if (PE_parse_boot_argn("sony_m2_persist", &sony_m2_persist, sizeof(sony_m2_persist)) &&
++			    sony_m2_persist == 1) {
++				static int sony_dp_logged = 0;
++				if (!__atomic_exchange_n(&sony_dp_logged, 1, __ATOMIC_RELAXED)) {
++					printf("SONY_DP_NONCPROTECT_F_SETPROTECTIONCLASS fallback=0 class=%u\n", tmp);
++				}
++				error = 0;
++			}
++		}
+ 
+ 		vnode_put(vp);
+ 		break;

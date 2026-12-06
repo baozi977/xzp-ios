@@ -1,0 +1,68 @@
+--- a/drivers/bus/QcomI2C/QcomI2C.cpp
++++ b/drivers/bus/QcomI2C/QcomI2C.cpp
+@@ -31,30 +31,58 @@
+     // and touch/display supplies. This driver never resets the shared panel.
+     auto *data = OSDynamicCast(OSData, provider->getProperty("qcom,i2c-handoff"));
+     uint32_t h[4];
+-    if (!data || data->getLength()!=sizeof(h)) return false;
++    if (!data || data->getLength()!=sizeof(h)) {
++        IOLog("SONY_TOUCH_QUP_FAIL stage=handoff\n");
++        return false;
++    }
+     memcpy(h, data->getBytesNoCopy(), sizeof(h));
+-    if (h[0]!=1 || h[1]!=7 || !super::start(provider)) return false;
++    if (h[0]!=1 || h[1]!=7 || !super::start(provider)) {
++        IOLog("SONY_TOUCH_QUP_FAIL stage=provider version=%u flags=%u\n",h[0],h[1]);
++        return false;
++    }
+     auto *match=IOService::serviceMatching("QcomGCC");
+     if (!match) return false;
+     fClock=IOService::waitForMatchingService(match,5000000000ULL);
+     match->release();
+     uint64_t rate=0;
+-    if (!fClock || !clock(ClockController::GetRate,46,rate) || rate!=h[2]) return false;
++    if (!fClock || !clock(ClockController::GetRate,46,rate) || rate!=h[2]) {
++        IOLog("SONY_TOUCH_QUP_FAIL stage=gcc clock_service=%u actual_hz=%llu expected_hz=%u\n",
++              fClock ? 1u : 0u, static_cast<unsigned long long>(rate),h[2]);
++        return false;
++    }
+     // Hold shared BLSP1 AHB and QUP5 core through the existing GCC owner.
+     // The root rate is observed only; no shared PLL/root reprogramming.
+     const uint32_t clocks[]={37,46};
+     for (unsigned i=0;i<2;++i) {
+         uint64_t value=0;
+-        if (!clock(ClockController::RetainClock,clocks[i],value)) { releaseClocks();return false; }
++        if (!clock(ClockController::RetainClock,clocks[i],value)) {
++            IOLog("SONY_TOUCH_QUP_FAIL stage=retain clock=%u\n",clocks[i]);
++            releaseClocks();
++            return false;
++        }
+         fClockMask|=1U<<i;
+     }
+     fMap = provider->mapDeviceMemoryWithIndex(0);
+-    if (!fMap || fMap->getPhysicalAddress()!=0xc179000 || fMap->getLength()<0x600) return false;
++    if (!fMap || fMap->getPhysicalAddress()!=0xc179000 || fMap->getLength()<0x600) {
++        IOLog("SONY_TOUCH_QUP_FAIL stage=map count=%u\n",provider->getDeviceMemoryCount());
++        releaseClocks();
++        return false;
++    }
+     fRegisters.base = reinterpret_cast<volatile uint8_t *>(fMap->getVirtualAddress());
+-    if (!fEngine.configure(h[2],h[3])) return false;
++    if (!fEngine.configure(h[2],h[3])) {
++        IOLog("SONY_TOUCH_QUP_FAIL stage=configure core_hz=%u bus_hz=%u\n",h[2],h[3]);
++        releaseClocks();
++        return false;
++    }
+     setProperty("I2CBusFrequency",h[3],32);
+     setProperty("I2CRetainedResources",true);
+-    return publishDevices(provider);
++    if (!publishDevices(provider)) {
++        IOLog("SONY_TOUCH_QUP_FAIL stage=publish-devices\n");
++        releaseClocks();
++        return false;
++    }
++    IOLog("SONY_TOUCH_QUP_READY core_hz=%u bus_hz=%u\n",h[2],h[3]);
++    return true;
+ }
+ I2C::Result QcomI2C::execute(I2C::Transaction &t) { return fEngine.transfer(t); }
+ void QcomI2C::stop(IOService *provider) { super::stop(provider);releaseClocks(); }

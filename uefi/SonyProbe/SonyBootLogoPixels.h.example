@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: MIT
+// Template placeholder for optional monochrome run-length boot logo pixels.
+// Apple artwork / ProgressUI assets are NOT distributed with this repository.
+// To supply a local monochrome boot logo, copy to SonyBootLogoPixels.h and
+// populate SonyLogoRuns[] from your own local image or legally obtained IPSW.
+#pragma once
+typedef struct { unsigned short count; unsigned char value; } SonyLogoRun;
+static const SonyLogoRun SonyLogoRuns[] = { { 1, 0 } };

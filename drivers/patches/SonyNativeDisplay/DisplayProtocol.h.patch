@@ -1,0 +1,34 @@
+--- a/drivers/display/SonyNativeDisplay/DisplayProtocol.h
++++ b/drivers/display/SonyNativeDisplay/DisplayProtocol.h
+@@ -46,19 +46,29 @@
+     return !(changed & ~0x8000000fu) && (changed & 1) && surfaces == 1;
+ }
+ enum class SwapContent { Unsupported, Surface, Black };
++// ro125 captured the native opaque-black background ff000000
++// with zero surfaces; keep other color encodings unsupported.
++inline bool blackBackground(uint32_t background) {
++    return background == 0 || background == 0xff000000u;
++}
+ inline SwapContent nativeSwapContent(uint32_t intent, uint32_t changed,
+         uint32_t surfaces, uint32_t background) {
+     // Native cached transactions use -1 for all changed/ready fields. Keep
+     // that sentinel confined to the two audited internal intents (6 and 7).
+-    if (intent == 0)
++    if (intent == 0) {
++        // iOS removes the primary plane with an ordinary null-surface update.
++        // A zero background and no retained surfaces produce black pixels.
++        if (!(changed & ~0x8000000fu) && (changed & 1) && !surfaces && blackBackground(background))
++            return SwapContent::Black;
+         return singleSurfaceUpdate(changed, surfaces) ? SwapContent::Surface : SwapContent::Unsupported;
++    }
+     if (intent != 6 && intent != 7) return SwapContent::Unsupported;
+     uint32_t mask = changed == UINT32_MAX ? 0x8000000fu : changed;
+     if (intent == 6)
+         return singleSurfaceUpdate(mask, surfaces) ? SwapContent::Surface : SwapContent::Unsupported;
+     // Clear every retained plane and explicitly replace the background.
+     // Other colors/intents require their own native state interpretation.
+-    return mask == 0x8000000fu && !surfaces && !background ? SwapContent::Black : SwapContent::Unsupported;
++    return mask == 0x8000000fu && !surfaces && blackBackground(background) ? SwapContent::Black : SwapContent::Unsupported;
+ }
+ struct PlatformContract {
+     uint32_t version, flags, interface, control, source, interruptBit;

@@ -1,0 +1,38 @@
+--- a/drivers/bus/GenericI2C/GenericI2C.cpp
++++ b/drivers/bus/GenericI2C/GenericI2C.cpp
+@@ -1,9 +1,11 @@
+ // SPDX-License-Identifier: BSD-2-Clause
+ #include "GenericI2C.h"
+ #include <IOKit/IODeviceTreeSupport.h>
++#include <IOKit/IOLib.h>
+ #include <libkern/c++/OSArray.h>
+ #include <libkern/c++/OSData.h>
+ #include <libkern/c++/OSNumber.h>
++#include <libkern/c++/OSString.h>
+ #include <machine/machine_routines.h>
+ 
+ OSDefineMetaClassAndAbstractStructors(GenericI2CController, IOService);
+@@ -54,8 +56,21 @@
+         return false;
+     }
+     IOLockLock(fLock); fOnline = true; IOLockUnlock(fLock);
+-    for (unsigned i = 0; i < fDevices->getCount(); ++i)
+-        static_cast<GenericI2CDevice *>(fDevices->getObject(i))->registerService();
++    const auto *handoff = OSDynamicCast(OSData, provider->getProperty("qcom,i2c-handoff"));
++    const bool traceSony = handoff && !strcmp(provider->getName(gIODTPlane), "qup5");
++    if (traceSony) IOLog("SONY_TOUCH_I2C_CHILDREN count=%u\n",fDevices->getCount());
++    for (unsigned i = 0; i < fDevices->getCount(); ++i) {
++        auto *device = static_cast<GenericI2CDevice *>(fDevices->getObject(i));
++        if (traceSony) {
++            auto *name = OSString::withCString("sony,s3500-rmi-hid");
++            const bool nameMatch = name && device->compareNames(name, nullptr);
++            OSSafeReleaseNULL(name);
++            const auto *compat = OSDynamicCast(OSData, device->getProperty("compatible"));
++            IOLog("SONY_TOUCH_I2C_NUB address=%x name=%s compat_bytes=%u name_match=%u\n",
++                  device->address(),device->getName(gIODTPlane),compat?compat->getLength():0u,nameMatch?1u:0u);
++        }
++        device->registerService();
++    }
+     registerService();
+     return true;
+ }

@@ -1,0 +1,13 @@
+--- a/drivers/power/QcomBattery/QcomBattery.cpp
++++ b/drivers/power/QcomBattery/QcomBattery.cpp
+@@ -156,6 +156,10 @@
+         setProperty("BatteryLastSuccessUptimeNS", now, 64);
+         setProperty("PMICDigitalMajor", sample.revision, 32);
+         ++successes;
++        if (successes == 1 || !(successes % 12))
++            IOLog("SONY_BATTERY_SAMPLE installed=%u percent=%u voltage_mv=%u current_ma=%d charging=%u external=%u raw_soc=%u writes=0\n",
++                sample.installed, sample.percent, sample.millivolts, sample.milliamps,
++                sample.charging, sample.external, sample.rawSOC);
+         if (!published) { source->registerService(); published = true; }
+     } else {
+         ++failures;

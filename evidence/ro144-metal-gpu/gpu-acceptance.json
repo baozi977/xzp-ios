@@ -1,0 +1,38 @@
+{
+  "run_id": "3f0bed8577934774b3ee54b8ca89b55f",
+  "candidate": "ro144",
+  "boot_sha256": "ba6bc95c24651abc0c345a739c82469c179052b0d5aede6399dfc477251fb310",
+  "firmware_real_fence_and_dma_verified": true,
+  "metal_hardware_execution_verified": true,
+  "metal_registry_id": 4294967704,
+  "tests": {
+    "metal-system-info": "b316e80d31a14d98a6c87bc842d823f2",
+    "metal-explicit-info": "5ebbf15dd6b44a64bc326cd0fd17b610",
+    "metal-blit-test": "555fea96f86542538b6056b4dd3f2bd4",
+    "metal-fence-test": "5b324027129d4e05a825a57525dccc90",
+    "metal-shader-probe": "fda62d5b0ca44e779fb8ce8e5ad974e5",
+    "metal-render-state-test": "a725b3f5b5244b899cbf78f18cd0a3df",
+    "metal-surface-test": "8c91c302862a4a6f98f04b1968217e31",
+    "metal-ca-render-probe": "14bb096a264a4b008a6865f2d9efa2e0"
+  },
+  "system_core_animation_offscreen": {
+    "request_id": "30b397d145494523b31f8ed9aee896d3",
+    "width": 1080,
+    "height": 1920,
+    "frames": 8,
+    "pixels_verified": 16588800,
+    "shader_submissions_before": 58,
+    "shader_submissions_after": 74
+  },
+  "SpringBoard_gpu_workload_verified": false,
+  "optical_display_verified": false,
+  "Android_restored": true,
+  "GPU_stop_verified": true,
+  "full_kernel_log_verified": true,
+  "system_log_subscriber_verified": false,
+  "source_sha256": {
+    "cdc.bin": "23a45570e9529f6e68af00d8b2eecc84986b06590fc4fa81500813c4e31364d1",
+    "console-ramoops-0": "c5f4740f0532dd30afa120f12500a3f253275dde7f7327f3dbb614871da0fe7a",
+    "entry-log.txt": "6e24f0f2f6a9ba8c955ee41383ddab8c32c74bae611782cc2e2a43172a13a422"
+  }
+}

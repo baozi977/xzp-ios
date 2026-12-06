@@ -1,0 +1,19 @@
+--- a/kernel/iokit/Kernel/IOMemoryDescriptor.cpp
++++ b/kernel/iokit/Kernel/IOMemoryDescriptor.cpp
+@@ -384,6 +384,16 @@
+ static unsigned int
+ pagerFlagsForCacheMode(IOOptionBits cacheMode)
+ {
++#if defined(ARM64_BOARD_CONFIG_SDM835)
++    static unsigned sony_rt_cache_samples;
++    if (cacheMode == kIORealTimeCache &&
++        __atomic_fetch_add(&sony_rt_cache_samples, 1, __ATOMIC_RELAXED) < 8) {
++        IOLog("SONY_RT_IOMD_CACHE task=%llx cache_mode=%u wimg=%u caller=%llx\n",
++              (uint64_t)current_task(), (unsigned)cacheMode,
++              iomd_mem_types[cacheMode].wimg, (uint64_t)__builtin_return_address(0));
++    }
++#endif
++
+ 	assert(cacheMode < (sizeof(iomd_mem_types) / sizeof(iomd_mem_types[0])));
+ 	if (cacheMode >= (sizeof(iomd_mem_types) / sizeof(iomd_mem_types[0]))) {
+ 		cacheMode = kIODefaultCache;

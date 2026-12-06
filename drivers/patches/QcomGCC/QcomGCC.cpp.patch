@@ -1,0 +1,38 @@
+--- a/drivers/clock/QcomGCC/QcomGCC.cpp
++++ b/drivers/clock/QcomGCC/QcomGCC.cpp
+@@ -65,12 +65,24 @@
+     // gate array or permit an arbitrary DT MMIO window to select another IP.
+     auto *memory = provider->getDeviceMemoryWithIndex(0);
+     if (!memory || memory->getPhysicalAddress() != 0x00100000 || memory->getLength() != 0x94000 ||
+-        provider->getDeviceMemoryWithIndex(1)) return false;
++        provider->getDeviceMemoryWithIndex(1)) {
++        IOLog("SONY_TOUCH_GCC_FAIL stage=resource count=%u address=%llx length=%llx\n",
++              provider->getDeviceMemoryCount(),
++              memory ? static_cast<unsigned long long>(memory->getPhysicalAddress()) : 0ULL,
++              memory ? static_cast<unsigned long long>(memory->getLength()) : 0ULL);
++        return false;
++    }
+     fMap = provider->mapDeviceMemoryWithIndex(0);
+-    if (!fMap || fMap->getLength() < 0x94000 || !fMap->getVirtualAddress()) return false;
++    if (!fMap || fMap->getLength() < 0x94000 || !fMap->getVirtualAddress()) {
++        IOLog("SONY_TOUCH_GCC_FAIL stage=map\n");
++        return false;
++    }
+     fRegisters = reinterpret_cast<volatile UInt32 *>(fMap->getVirtualAddress());
+     if (!fController.setIO({this, readRegister, writeRegister, delay}) ||
+-        !configureOwnership(provider) || !fController.initialize()) return false;
++        !configureOwnership(provider) || !fController.initialize()) {
++        IOLog("SONY_TOUCH_GCC_FAIL stage=clock-controller\n");
++        return false;
++    }
+     for (const auto &root : GCC::roots) if (!addTelemetry(ClockController::GetRate,root.id,root.name,0)) return false;
+     setControllerKind(ClockController::GCC,ClockController::Clocks | ClockController::Domains |
+         ClockController::Resets | ClockController::ClockHandoff | ClockController::RetainedGPUState);
+@@ -80,6 +92,7 @@
+     setProperty("SystemSuspendSupported", false);
+     registerService(kIOServiceSynchronous);
+     publishResource(ClockController::GCCReadyResource,this);
++    IOLog("SONY_TOUCH_GCC_READY qup5_rate=%llu\n", static_cast<unsigned long long>(fController.rate(46)));
+     return true;
+ }
+ 

@@ -1,0 +1,98 @@
+--- a/drivers/power/QcomRPM/QcomRPM.cpp
++++ b/drivers/power/QcomRPM/QcomRPM.cpp
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ #include "QcomRPM.h"
+ #include "RPMResourceHandoff.h"
++#include "SonyRPMChannelHandoff.h"
+ #include <IOKit/IOLib.h>
+ #include <libkern/c++/OSData.h>
+ #include <libkern/libkern.h>
+@@ -25,7 +26,7 @@
+     if(count==UINT32_MAX || (count && count!=4))return reject();
+     auto *handoffVersion=OSDynamicCast(OSData,provider->getProperty("qcom,rpm-handoff-version"));
+     const UInt32 version=handoffVersion && handoffVersion->getLength()==4 ? QcomPower::le32(handoffVersion->getBytesNoCopy()) : 0;
+-    if(handoffVersion && version!=1 && version!=2 && version!=3)return reject();
++    if(handoffVersion && version!=1 && version!=2 && version!=3 && version!=QcomPower::SonyChannelHandoffVersion)return reject();
+     if(count && version!=1 && version!=2 && version!=3)return reject();
+     for(unsigned i=0;i<count;++i) {
+         const auto *p=config+16*i;
+@@ -33,7 +34,7 @@
+     }
+     stage=4;
+     config=cells(provider,"qcom,rpm-interconnect-handoff",32,count);
+-    if (count==UINT32_MAX || (count && count!=QcomPower::RPMBusResourceCount)) return reject();
++    if (count==UINT32_MAX || (count && count!=QcomPower::RPMUSBBusResourceCount && count!=QcomPower::RPMBusResourceCount)) return reject();
+     const bool interconnect=count!=0;
+     if (interconnect && version!=1 && version!=2 && version!=3) return reject();
+     if (interconnect && !fRegulators.domainsConfigured()) return reject();
+@@ -42,6 +43,7 @@
+         auto word64=[](const UInt8 *p) { return UInt64(QcomPower::le32(p)) | UInt64(QcomPower::le32(p+4))<<32; };
+         if (QcomPower::le32(p+4) || !fInterconnect.configure(QcomPower::le32(p),word64(p+8),word64(p+16),word64(p+24))) return reject();
+     }
++    if(interconnect && !fInterconnect.configurationComplete())return reject();
+     stage=5;
+     config=cells(provider,"qcom,rpm-clock-handoff",16,count);
+     if (count==UINT32_MAX || (interconnect ? count!=QcomPower::RPMHandoffClockCount : count!=0)) return reject();
+@@ -57,7 +59,10 @@
+         if(QcomPower::le32(p+12) || !fClockHandoff.configureLimit(QcomPower::le32(p),QcomPower::le32(p+4),QcomPower::le32(p+8)))return reject();
+     }
+     if(interconnect && !fClockHandoff.configured())return reject();
+-    if (interconnect) for (unsigned i=0;i<3;++i) for (unsigned set=0;set<2;++set) {
++    if (interconnect) for (unsigned i=0;i<QcomPower::RPMBusResourceCount;++i) for (unsigned set=0;set<2;++set) {
++        if(!QcomPower::rpmBusResources[i].clock)continue;
++        UInt64 owned=0;
++        if(fInterconnect.limit(QcomPower::rpmBusResources[i].id,true,owned)==QcomPower::Unsupported)continue;
+         const auto &r=QcomPower::rpmBusResources[i]; UInt32 baseline=0,cap=0; UInt64 floor=0,maximum=0;
+         if (fClockHandoff.floor(r.type,r.resource,0x007a484b,set,baseline)!=QcomPower::OK ||
+             fClockHandoff.limit(r.type,r.resource,set,cap)!=QcomPower::OK ||
+@@ -75,13 +80,24 @@
+     stage=8;
+     auto *channel=OSDynamicCast(OSData,provider->getProperty("qcom,rpm-transport-handoff"));
+     auto *cold=OSDynamicCast(OSData,provider->getProperty("qcom,rpm-transport-cold-handoff"));
++    auto *sonyChannel=OSDynamicCast(OSData,provider->getProperty(QcomPower::SonyChannelHandoffProperty));
++    if(sonyChannel && version!=QcomPower::SonyChannelHandoffVersion)return reject();
+     QcomPower::RPMTransportCold coldState{};
+     if(cold) {
+         if(cold->getLength()!=sizeof(coldState))return reject();
+         memcpy(&coldState,cold->getBytesNoCopy(),sizeof(coldState));if(!coldState.valid())return reject();
+     }
+     stage=9;
+-    if(version==2) {
++    if(version==QcomPower::SonyChannelHandoffVersion) {
++        QcomPower::RPMTransportHandoff handoff{};
++        if(!sonyChannel || sonyChannel->getLength()!=sizeof(handoff))return reject();
++        memcpy(&handoff,sonyChannel->getBytesNoCopy(),sizeof(handoff));
++        if(!QcomPower::sonyChannelOnlyContract(version,channel!=nullptr,cold!=nullptr,
++            fRegulators.domainsConfigured(),interconnect,&handoff,sizeof(handoff)))return reject();
++        if(fTransport.adopt(hardwareIO(),0x7000,handoff)!=QcomPower::OK)return reject();
++        setProperty("BootTransportAdopted",true);
++        setProperty("BootTransportPolicy","sony-channel-only");
++    } else if(version==2) {
+         if(!interconnect || !fRegulators.domainsConfigured() || !channel || channel->getLength()!=sizeof(QcomPower::RPMTransportHandoff))return reject();
+         QcomPower::RPMTransportHandoff handoff{};memcpy(&handoff,channel->getBytesNoCopy(),sizeof(handoff));
+         if(fTransport.adopt(hardwareIO(),0x7000,handoff)!=QcomPower::OK)return reject();
+@@ -163,8 +179,8 @@
+             auto status=fTransport.check();
+             return status==QcomPower::OK ? convert(fInterconnect.get(r.id,target.flags&1,busClock,r.value)) : convert(status);
+         }
+-        if (target.consumer!=USBInterconnectConsumer &&
+-            !(target.consumer==GPUConsumer && (r.id==0x2002 || r.id==0x2104))) return kIOReturnNotPermitted;
++        if (!QcomPower::rpmBusConsumerAllowed(target.consumer,r.id,
++            fInterconnect.configuredCount()==QcomPower::RPMBusResourceCount)) return kIOReturnNotPermitted;
+         // Reject an unowned or wrong-kind resource before connecting or
+         // sending anything on the common RPM transport.
+         UInt64 maximum=0;
+@@ -178,10 +194,10 @@
+                 return fTransport.write(type,id,set,kvp,bytes);
+             }));
+     }
+-    if (r.operation == GetResourceCount) { r.value = QcomPower::RPMRailCount+4+(fBusOwned ? QcomPower::RPMBusResourceCount : 0); return kIOReturnSuccess; }
++    if (r.operation == GetResourceCount) { r.value = QcomPower::RPMRailCount+4+(fBusOwned ? fInterconnect.configuredCount() : 0); return kIOReturnSuccess; }
+     if (r.operation == GetResourceID) {
+         const auto busStart=QcomPower::RPMRailCount+4;
+-        if (r.id >= busStart+(fBusOwned ? QcomPower::RPMBusResourceCount : 0)) return kIOReturnBadArgument;
++        if (r.id >= busStart+(fBusOwned ? fInterconnect.configuredCount() : 0)) return kIOReturnBadArgument;
+         r.value = r.id>=busStart ? QcomPower::rpmBusResources[r.id-busStart].id :
+             r.id < QcomPower::RPMRailCount ? QcomPower::rpmRails[r.id].id : 0x1000+r.id-QcomPower::RPMRailCount;
+         return kIOReturnSuccess;

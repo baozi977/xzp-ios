@@ -1,0 +1,81 @@
+--- a/drivers/usb/QcomUSB/USBRole.h
++++ b/drivers/usb/QcomUSB/USBRole.h
+@@ -79,14 +79,15 @@
+     Backend &backend;
+     Role active = Role::None;
+     ConnectorState route{}, candidate{}, observed{};
+-    uint64_t since = 0, lastTime = 0, generation = 0;
+-    bool fault = false, sampled = false, timeSeen = false, sleeping = false;
++    uint64_t since = 0, disconnectSince = 0, lastTime = 0, generation = 0;
++    bool fault = false, sampled = false, disconnectPending = false, timeSeen = false, sleeping = false;
+ 
+     Result nextEpoch() {
+         if (generation == UINT64_MAX) { fault = true; return Result::Overflow; }
+         ++generation; return Result::Success;
+     }
+     Result quiesce() {
++        disconnectPending = false; disconnectSince = 0;
+         const bool off = backend.source(false) == Result::Success;
+         bool idle = true;
+         if (active != Role::None) {
+@@ -115,6 +116,7 @@
+         fault = true; return reason == Result::Success ? Result::HardwareError : reason;
+     }
+     Result activate(const ConnectorState &target) {
++        disconnectPending = false; disconnectSince = 0;
+         const auto next = target.desired();
+         auto r = backend.source(false);
+         if (r != Result::Success) { fault = true; return Result::HardwareError; }
+@@ -136,6 +138,7 @@
+     }
+ public:
+     static constexpr uint64_t DebounceUS = 20000;
++    static constexpr uint64_t DeviceDisconnectDebounceUS = 300000;
+     explicit RoleSwitch(Backend &hardware) : backend(hardware) {}
+     Role current() const { return active; }
+     uint64_t epoch() const { return generation; }
+@@ -148,14 +151,14 @@
+         if (fault) return Result::NotReady;
+         if (sleeping) return Result::Success;
+         const auto result=quiesce();
+-        if (result==Result::Success) { sleeping=true;sampled=false;candidate={}; }
++        if (result==Result::Success) { sleeping=true;sampled=false;disconnectPending=false;disconnectSince=0;candidate={}; }
+         return result;
+     }
+     Result resume() {
+         if (fault || !sleeping || active!=Role::None) return Result::NotReady;
+         // No cached attachment is authoritative after a power cycle. The
+         // next live Sample starts a new debounce and controller epoch.
+-        sleeping=false;sampled=timeSeen=false;candidate=observed={};return Result::Success;
++        sleeping=false;sampled=disconnectPending=timeSeen=false;disconnectSince=0;candidate=observed={};return Result::Success;
+     }
+ 
+     Result update(ConnectorState signal, uint64_t nowUS, bool interrupted = false) {
+@@ -176,6 +179,18 @@
+             }
+         }
+         const auto next = signal.desired();
++        if (active == Role::Device && route.power != PowerRole::Source && !signal.overCurrent) {
++            if (next == Role::None || !signal.sameRoute(route)) {
++                sampled = false;
++                if (next == Role::None) candidate = {};
++                if (!disconnectPending) { disconnectPending = true; disconnectSince = nowUS; return Result::Busy; }
++                if (nowUS - disconnectSince < DeviceDisconnectDebounceUS) return Result::Busy;
++                disconnectPending = false; disconnectSince = 0;
++            } else {
++                disconnectPending = false; disconnectSince = 0;
++                return Result::Success;
++            }
++        } else { disconnectPending = false; disconnectSince = 0; }
+         if (next == Role::None) {
+             sampled = false; candidate = {};
+             return active == Role::None ? Result::Success : quiesce();
+@@ -194,7 +209,7 @@
+     // Keep connector observation history within the same platform lease.
+     Result resetAfterIsolation() {
+         active = Role::None; route = candidate = {};
+-        sampled = timeSeen = sleeping = false; since = lastTime = 0;
++        sampled = disconnectPending = timeSeen = sleeping = false; since = disconnectSince = lastTime = 0;
+         if (generation == UINT64_MAX) { fault = true; return Result::Overflow; }
+         ++generation; fault = false; return Result::Success;
+     }

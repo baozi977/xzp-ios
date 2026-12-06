@@ -1,0 +1,11 @@
+--- a/drivers/usb/QcomUSB/QcomUSB.h
++++ b/drivers/usb/QcomUSB/QcomUSB.h
+@@ -98,6 +98,8 @@
+     USB::PlatformContract fContract{};
+     USB::ConnectorState fTarget{};
+     USB::ConnectorFence fConnector;
++    UInt64 fSonyCycleDelay = 0, fSonyCycleAt = 0, fSonyReattachAt = 0;
++    bool fSonyCycleFinished = false;
+     UInt64 fLease = 0;
+     bool fOpened = false, fGateAdded = false, fTimerAdded = false;
+     bool fReady = false, fStopping = false, fHardwareOwned = false, fPinned = false, fRoleIsolated = false;

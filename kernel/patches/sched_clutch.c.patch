@@ -1,0 +1,286 @@
+--- a/kernel/osfmk/kern/sched_clutch.c
++++ b/kernel/osfmk/kern/sched_clutch.c
+@@ -411,6 +411,9 @@
+ 
+ 	/* Initialize the queue which maintains all runnable clutch_buckets for timesharing purposes */
+ 	queue_init(&root_clutch->scr_clutch_buckets);
++#if defined(ARM64_BOARD_CONFIG_SDM835)
++	root_clutch->scr_sony_snapshot_next = NULL;
++#endif
+ 
+ 	/* Initialize the priority queue which maintains all runnable foreign clutch buckets */
+ 	priority_queue_init(&root_clutch->scr_foreign_buckets);
+@@ -1596,6 +1599,19 @@
+ 	os_atomic_inc(&sched_clutch_global_bucket_load[bucket], relaxed);
+ }
+ 
++#if defined(ARM64_BOARD_CONFIG_SDM835) && defined(SCHED_PSET_TLOCK)
++/* The pset lock protects the cursor and both queue links. Advance a cursor
++ * before unlinking its bucket so it never refers to a removed allocation. */
++static void
++sony_clutch_snapshot_unlink(sched_clutch_root_t root, queue_entry_t entry)
++{
++    if (root->scr_sony_snapshot_next == entry) {
++        root->scr_sony_snapshot_next = queue_next(entry);
++    }
++}
++
++#endif
++
+ /*
+  * sched_clutch_bucket_hierarchy_remove()
+  *
+@@ -1612,6 +1628,9 @@
+ 	sched_clutch_hierarchy_locked_assert(root_clutch);
+ 	if (bucket > TH_BUCKET_FIXPRI) {
+ 		/* Remove the timeshare clutch bucket from the globally runnable clutch_bucket list */
++#if defined(ARM64_BOARD_CONFIG_SDM835) && defined(SCHED_PSET_TLOCK)
++		sony_clutch_snapshot_unlink(root_clutch, &clutch_bucket->scb_listlink);
++#endif
+ 		remqueue(&clutch_bucket->scb_listlink);
+ 	}
+ #if CONFIG_SCHED_EDGE
+@@ -3487,6 +3506,184 @@
+ 
+ #if !SCHED_TEST_HARNESS
+ 
++#if defined(ARM64_BOARD_CONFIG_SDM835) && defined(SCHED_PSET_TLOCK)
++struct sony_clutch_scan_sample {
++	uint64_t acquired;
++	uint64_t scanned;
++	unsigned retries;
++	bool active;
++};
++
++static struct sony_clutch_scan_sample sony_clutch_samples[MAX_CPUS];
++
++static spl_t
++sony_clutch_maintenance_lock(processor_set_t pset, struct sony_clutch_scan_sample **sample)
++{
++	bool can_restore = ml_get_interrupts_enabled();
++	unsigned retries = 0;
++	spl_t s = splsched();
++	while (can_restore && !lck_ticket_lock_try(&pset->sched_lock, &pset_lck_grp)) {
++		splx(s);
++		// Allow the lock holder and pending interrupts to make progress.
++		delay(10);
++		if (retries != UINT_MAX) {
++			retries++;
++		}
++		s = splsched();
++	}
++	if (!can_restore) {
++		pset_lock(pset);
++	}
++	*sample = &sony_clutch_samples[cpu_number()];
++	**sample = (struct sony_clutch_scan_sample){
++		.acquired = mach_absolute_time(), .retries = retries, .active = true,
++	};
++	return s;
++}
++
++void sony_clutch_maintenance_panic_sample(void);
++
++void
++sony_clutch_maintenance_panic_sample(void)
++{
++	const struct sony_clutch_scan_sample *sample = &sony_clutch_samples[cpu_number()];
++	if (!sample->active || !sample->scanned) {
++		return;
++	}
++	uint64_t scan_ns;
++	absolutetime_to_nanoseconds(sample->scanned - sample->acquired, &scan_ns);
++	extern void xzpios_m1_log_putc(char);
++	char line[96];
++	int n = snprintf(line, sizeof(line), "\nSONY_CLUTCH_SCAN cpu=%u retries=%u held_ns=%llu\n",
++	    (unsigned)cpu_number(), sample->retries, (unsigned long long)scan_ns);
++	if (n > 0 && n < (int)sizeof(line)) {
++		for (int i = 0; i < n; ++i) {
++			xzpios_m1_log_putc(line[i]);
++		}
++	}
++}
++#endif
++
++/* Snapshot bucket lifetime under pset lock, then scan one retained bucket per
++ * critical section. No bucket/list link is followed across an unlocked window.
++ * Priority updates still use the original code and candidate-thread batching.
++ */
++#if defined(ARM64_BOARD_CONFIG_SDM835) && defined(SCHED_PSET_TLOCK)
++struct sony_clutch_retained_bucket {
++    sched_clutch_bucket_t bucket;
++    struct thread_group *group;
++};
++
++/* Retain at most eight groups per critical section. Check the time budget
++ * after each retain so the caller can release the pset lock and resume. */
++static unsigned
++sony_clutch_snapshot_slice(sched_clutch_root_t root,
++    struct sony_clutch_retained_bucket *out, unsigned capacity,
++    uint64_t started, uint64_t budget)
++{
++    unsigned count = 0;
++    queue_head_t *head = &root->scr_clutch_buckets;
++    while (count < capacity && count < 8 &&
++        !queue_end(head, root->scr_sony_snapshot_next)) {
++        queue_entry_t entry = root->scr_sony_snapshot_next;
++        sched_clutch_bucket_t bucket = qe_element(entry, struct sched_clutch_bucket, scb_listlink);
++        root->scr_sony_snapshot_next = queue_next(entry);
++        out[count].bucket = bucket;
++        out[count++].group = thread_group_retain(bucket->scb_group->scbg_clutch->sc_tg);
++        if (mach_absolute_time() - started >= budget) {
++            break;
++        }
++    }
++    return count;
++}
++
++static void sony_clutch_segment_end(processor_set_t pset, spl_t s,
++    struct sony_clutch_scan_sample *sample, uint64_t *maximum)
++{
++    sample->scanned = mach_absolute_time();
++    uint64_t ticks = sample->scanned - sample->acquired;
++    pset_unlock(pset);
++    splx(s);
++    __atomic_store_n(&sample->active, false, __ATOMIC_RELEASE);
++    uint64_t duration;
++    absolutetime_to_nanoseconds(ticks, &duration);
++    if (duration > *maximum) *maximum = duration;
++}
++
++static void sony_clutch_segmented_scan(processor_set_t pset,
++    sched_update_scan_context_t scan_context)
++{
++    unsigned capacity = 64, count = 0;
++    struct sony_clutch_retained_bucket *snapshot;
++    struct sony_clutch_scan_sample *sample;
++    uint64_t maximum = 0;
++    spl_t s;
++    sched_clutch_root_t root = &pset->pset_clutch_root;
++    uint64_t snapshot_budget;
++    nanoseconds_to_absolutetime(150000, &snapshot_budget);
++
++    /* Fix an allocation bound before starting the snapshot. Concurrently
++     * appended buckets beyond that bound are eligible on the next tick. */
++    s = sony_clutch_maintenance_lock(pset, &sample);
++    unsigned needed = sched_clutch_root_count(root);
++    sony_clutch_segment_end(pset, s, sample, &maximum);
++    if (needed > capacity) {
++        capacity = needed;
++    }
++    snapshot = kalloc_type(struct sony_clutch_retained_bucket, capacity, Z_WAITOK | Z_ZERO);
++
++    s = sony_clutch_maintenance_lock(pset, &sample);
++    assert(root->scr_sony_snapshot_next == NULL);
++    root->scr_sony_snapshot_next = queue_first(&root->scr_clutch_buckets);
++    for (;;) {
++        count += sony_clutch_snapshot_slice(root, snapshot + count, capacity - count,
++            sample->acquired, snapshot_budget);
++        bool done = count == capacity || queue_end(&root->scr_clutch_buckets, root->scr_sony_snapshot_next);
++        if (done) {
++            root->scr_sony_snapshot_next = NULL;
++        }
++        sony_clutch_segment_end(pset, s, sample, &maximum);
++        if (done) {
++            break;
++        }
++        s = sony_clutch_maintenance_lock(pset, &sample);
++    }
++    /* Bound queues do not contain clutch bucket pointers to retain. */
++    for (sched_bucket_t bucket=TH_BUCKET_SHARE_FG; bucket<TH_BUCKET_SCHED_MAX; ++bucket) {
++        boolean_t again;
++        do {
++            s = sony_clutch_maintenance_lock(pset, &sample);
++            again = runq_scan(&pset->pset_clutch_root.scr_bound_buckets[bucket].scrb_bound_thread_runq, scan_context);
++            sony_clutch_segment_end(pset, s, sample, &maximum);
++            thread_update_process_threads();
++        } while (again);
++    }
++    for (unsigned i=0; i<count; ++i) {
++        boolean_t again;
++        do {
++            s = sony_clutch_maintenance_lock(pset, &sample);
++            sched_clutch_bucket_t bucket = snapshot[i].bucket;
++            again = FALSE;
++            /* The group retain preserves allocation, not runqueue membership. */
++            if (bucket->scb_root == &pset->pset_clutch_root) {
++                sched_clutch_bucket_group_timeshare_update(bucket->scb_group, bucket,
++                    scan_context->sched_tick_last_abstime);
++                again = sched_clutch_timeshare_scan(&bucket->scb_thread_timeshare_queue,
++                    bucket->scb_thr_count, scan_context);
++            }
++            sony_clutch_segment_end(pset, s, sample, &maximum);
++            thread_update_process_threads();
++        } while (again);
++        thread_group_release(snapshot[i].group);
++    }
++    kfree_type(struct sony_clutch_retained_bucket, capacity, snapshot);
++    /* Outside every pset lock; sparse summary, never a per-thread console path. */
++    static unsigned passes;
++    if (!(++passes & 31) || maximum >= 400000)
++        printf("SONY_CLUTCH_SEGMENTS pass=%u buckets=%u max_ns=%llu\n", passes, count, (unsigned long long)maximum);
++}
++#endif
++
+ static void
+ sched_clutch_thread_update_scan(sched_update_scan_context_t scan_context)
+ {
+@@ -3530,6 +3727,11 @@
+ 		thread_update_process_threads();
+ 	} while (restart_needed);
+ 
++#if defined(ARM64_BOARD_CONFIG_SDM835) && defined(SCHED_PSET_TLOCK)
++    for (pset_node_t node=&pset_node0; node; node=node->node_list)
++        for (pset=node->psets; pset; pset=pset->pset_list)
++            sony_clutch_segmented_scan(pset, scan_context);
++#else
+ 	pset_node_t node = &pset_node0;
+ 	pset = node->psets;
+ 
+@@ -3537,8 +3739,13 @@
+ 		do {
+ 			restart_needed = FALSE;
+ 			while (pset != NULL) {
++#if defined(ARM64_BOARD_CONFIG_SDM835) && defined(SCHED_PSET_TLOCK)
++				struct sony_clutch_scan_sample *sample;
++				s = sony_clutch_maintenance_lock(pset, &sample);
++#else
+ 				s = splsched();
+ 				pset_lock(pset);
++#endif
+ 
+ 				if (sched_clutch_root_count(&pset->pset_clutch_root) > 0) {
+ 					for (sched_bucket_t bucket = TH_BUCKET_SHARE_FG; bucket < TH_BUCKET_SCHED_MAX; bucket++) {
+@@ -3550,6 +3757,9 @@
+ 					queue_t clutch_bucket_list = &pset->pset_clutch_root.scr_clutch_buckets;
+ 					sched_clutch_bucket_t clutch_bucket;
+ 					qe_foreach_element(clutch_bucket, clutch_bucket_list, scb_listlink) {
++						if (restart_needed) {
++							break;
++						}
+ 						sched_clutch_bucket_group_timeshare_update(clutch_bucket->scb_group, clutch_bucket, scan_context->sched_tick_last_abstime);
+ 						restart_needed = sched_clutch_timeshare_scan(&clutch_bucket->scb_thread_timeshare_queue, clutch_bucket->scb_thr_count, scan_context);
+ 						if (restart_needed) {
+@@ -3558,8 +3768,14 @@
+ 					}
+ 				}
+ 
++#if defined(ARM64_BOARD_CONFIG_SDM835) && defined(SCHED_PSET_TLOCK)
++				sample->scanned = mach_absolute_time();
++#endif
+ 				pset_unlock(pset);
+ 				splx(s);
++#if defined(ARM64_BOARD_CONFIG_SDM835) && defined(SCHED_PSET_TLOCK)
++				__atomic_store_n(&sample->active, false, __ATOMIC_RELEASE);
++#endif
+ 
+ 				if (restart_needed) {
+ 					break;
+@@ -3575,6 +3791,7 @@
+ 		/* Ok, we now have a collection of candidates -- fix them. */
+ 		thread_update_process_threads();
+ 	} while (restart_needed);
++#endif
+ }
+ 
+ /*

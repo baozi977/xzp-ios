@@ -1,0 +1,42 @@
+--- a/drivers/usb/QcomUSB/USBPhy.h
++++ b/drivers/usb/QcomUSB/USBPhy.h
+@@ -20,6 +20,9 @@
+             switch (s.offset) {
+             case 0:case 4:case 0x2c:case 0xb4:case 0x184:case 0x18c:
+             case 0x218:case 0x21c:case 0x23c:case 0x240:break;
++            case 0x244:case 0x248: // QUSB2 PORT_TUNE3 and PORT_TUNE4
++                if (host) return false;
++                break;
+             case 0x210:
+                 if (!host || (i && i!=count-1)) return false;
+                 break;
+@@ -60,9 +63,12 @@
+         if (state!=State::Off || !device.valid(false) || !host.valid(true)) return false;
+         deviceTuning=device;hostTuning=host;return true;
+     }
+-    USB::Result start(unsigned trim, USB::Role role=USB::Role::Device) {
++    USB::Result start(unsigned trim, USB::Role role=USB::Role::Device,
++                      unsigned deviceTrimOffset=0) {
+         if (state != State::Off) return USB::Result::Busy;
+-        if (trim > 15 || (role!=USB::Role::Device && role!=USB::Role::Host)) return USB::Result::Invalid;
++        if (trim > 15 || deviceTrimOffset > 15 ||
++            (role != USB::Role::Device && (role != USB::Role::Host || deviceTrimOffset)))
++            return USB::Result::Invalid;
+         if (!resources.powered()) return USB::Result::NotReady;
+         state = State::Starting;
+         auto result = resources.reset(true);
+@@ -85,8 +91,12 @@
+                 for (auto setting : settings) io.write(setting.offset, setting.value);
+             }
+             // Zero is an unprogrammed OTP trim; retain the board's full byte.
+-            if (trim && update(Tune1, 0xf0, trim << 4) != USB::Result::Success)
+-                return failed(USB::Result::HardwareError);
++            if (trim) {
++                const auto adjusted = trim + deviceTrimOffset;
++                const auto saturated = adjusted > 15 ? 15 : adjusted;
++                if (update(Tune1, 0xf0, saturated << 4) != USB::Result::Success)
++                    return failed(USB::Result::HardwareError);
++            }
+             if (update(Power, 1, 0) != USB::Result::Success) return failed(USB::Result::HardwareError);
+         }
+         io.delay(250); // required 150us and subsequent 100us PLL settling

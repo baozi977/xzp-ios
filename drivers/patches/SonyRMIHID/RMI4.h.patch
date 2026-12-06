@@ -1,0 +1,102 @@
+--- a/drivers/input/SonyRMIHID/RMI4.h
++++ b/drivers/input/SonyRMIHID/RMI4.h
+@@ -35,7 +35,7 @@
+     Bus &bus;
+     Function f01{}, touch{};
+     uint8_t irqBytes = 0, objects = 0;
+-    uint16_t dataAddress = 0, reportAddress = 0;
++    uint16_t dataAddress = 0, reportAddress = 0, attentionAddress = 0;
+     uint8_t savedControl = 0, savedIRQs[4]{}, savedReport = 0;
+     bool modified = false, reportModified = false, ready = false;
+     bool read(uint16_t a, uint8_t *p, size_t n) { return range(a,n) && bus.read(a,p,n); }
+@@ -46,6 +46,21 @@
+         if (!read(a,actual,n)) return false;
+         for (size_t i=0;i<n;++i) if(actual[i]!=p[i]) return false;
+         return true;
++    }
++    bool configureF01(uint8_t control) {
++        uint8_t actual=0,state=0;
++        if (!write(f01.control,&control,1) || !read(f01.control,&actual,1)) return false;
++        // Sony DSX sets CONFIGURED once, then judges resets by F01 Data0.
++        // Keep checking the readable control bits. A cleared command bit is
++        // acceptable only if the device itself reports configured/normal.
++        if ((actual&0x7f)!=(control&0x7f)) return false;
++        for (unsigned poll=0;poll<5;++poll) {
++            if (!read(f01.data,&state,1)) return false;
++            if (status(state)==Result::Success) return true;
++            if ((state&0x40) || ((state&15)!=0 && (state&15)!=1)) return false;
++            if (poll+1<5) bus.delayMS(1);
++        }
++        return false;
+     }
+     Result queryOffsets(uint16_t address,uint8_t (&offsets)[48]) {
+         uint8_t count=0,first=0,descriptor[35]{};
+@@ -98,12 +113,13 @@
+     uint16_t reportDataAddress() const { return dataAddress; }
+     uint8_t lastRaw[MaxContacts*8]{}, lastStatus[5]{};
+     unsigned lastRawLength=0;
++    uint16_t lastAttention=0;
+     void deviceReset() { ready=modified=reportModified=false; }
+     Result initialize() {
+         // A failed rollback must not become the next "original" configuration.
+         if (modified && !restore()) return Result::IO;
+         ready = modified = reportModified = false;
+-        maxX = maxY = 0;
++        maxX = maxY = attentionAddress = 0;
+         uint8_t s;
+         unsigned crcWaits=0;
+         for (unsigned scans=0;;++scans) {
+@@ -145,6 +161,10 @@
+             if (data[1]==255) return Result::Unsupported;
+             dataAddress=touch.data+data[1];
+             if (!range(dataAddress,objects*8)) return Result::Unsupported;
++            if (data[15]!=255) {
++                attentionAddress=touch.data+data[15];
++                if (!range(attentionAddress,2)) return Result::Unsupported;
++            }
+             if (!read(reportAddress,&savedReport,1)) return Result::IO;
+         } else {
+             uint8_t query[6], bounds[4];
+@@ -168,7 +188,7 @@
+         uint32_t mask=f01.irqs|touch.irqs;
+         uint8_t enables[4]{}, control=(savedControl&~3U)|0x80;
+         for (unsigned i=0;i<irqBytes;++i) enables[i]=mask>>(8*i);
+-        if (!writeVerified(f01.control+1,enables,irqBytes) || !writeVerified(f01.control,&control,1)) { restore();return Result::IO; }
++        if (!writeVerified(f01.control+1,enables,irqBytes) || !configureF01(control)) { restore();return Result::IO; }
+         ready=true;
+         return Result::Success;
+     }
+@@ -186,18 +206,30 @@
+     Result sample(Frame &frame) {
+         if (!ready) return Result::Invalid;
+         uint8_t state[5]{};
++        lastRawLength=0;
++        lastAttention=0;
+         if (!read(f01.data,state,irqBytes+1)) return Result::IO; // acknowledges IRQs
+         for(unsigned i=0;i<irqBytes+1U;++i)lastStatus[i]=state[i];
+         auto result=status(state[0]);
+         if (result!=Result::Success) return result;
+         uint8_t bytes[MaxContacts*8]{};
++        unsigned slots=objects;
++        if (attentionAddress) {
++            uint8_t attention[2];
++            if (!read(attentionAddress,attention,sizeof(attention))) return Result::IO;
++            lastAttention=le16(attention);
++            if (lastAttention>>objects) return Result::Invalid;
++            // Sony ClearPad reads F12 Data15 before Data1 and reads only
++            // through the highest asserted object. A zero mask releases all.
++            while (slots && !(lastAttention & (1u<<(slots-1)))) --slots;
++        }
+         const unsigned prefix=touch.number==0x11 ? (objects+3)/4 : 0;
+-        unsigned length=prefix+objects*(touch.number==0x12 ? 8 : 5);
+-        if (!read(dataAddress,bytes,length)) return Result::IO;
++        const unsigned length=prefix+slots*(touch.number==0x12 ? 8 : 5);
++        if (length && !read(dataAddress,bytes,length)) return Result::IO;
+         lastRawLength=length;
+         for(unsigned i=0;i<length;++i)lastRaw[i]=bytes[i];
+         Frame next;
+-        for (unsigned i=0;i<objects;++i) {
++        for (unsigned i=0;i<slots;++i) {
+             auto &c=next.contacts[i];
+             if (touch.number==0x12) {
+                 auto *p=bytes+8*i;

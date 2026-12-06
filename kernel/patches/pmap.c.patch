@@ -1,0 +1,126 @@
+--- a/kernel/osfmk/arm/pmap/pmap.c
++++ b/kernel/osfmk/arm/pmap/pmap.c
+@@ -5943,6 +5943,76 @@
+ 	return success;
+ }
+ 
++
++#if defined(ARM64_BOARD_CONFIG_SDM835)
++/* Only collect data while pmap locks are held; never print or allocate here.
++ * Entries describe constructed PTEs, not proof that a later enter committed.
++ * All record fields are atomic so concurrent exception/return dumps can reject
++ * overwritten records without racing a producer's scalar accesses. */
++typedef struct {
++    unsigned busy;
++    uint64_t commit, pmap, task, va, pa, pte, wimg, managed;
++} sony_rt_memory_sample_t;
++static sony_rt_memory_sample_t sony_rt_memory_samples[64];
++static uint64_t sony_rt_memory_serial;
++static uint64_t sony_rt_memory_skipped;
++static void
++sony_rt_memory_note(pmap_t pmap, vm_map_address_t va, pmap_paddr_t pa,
++                    unsigned int wimg, pt_entry_t pte)
++{
++    if (pmap == kernel_pmap || (wimg & VM_WIMG_MASK) != VM_WIMG_RT) return;
++    uint64_t serial = __atomic_fetch_add(&sony_rt_memory_serial, 1, __ATOMIC_RELAXED);
++    sony_rt_memory_sample_t *sample = &sony_rt_memory_samples[serial & 63];
++    unsigned unlocked = 0;
++    if (!__atomic_compare_exchange_n(&sample->busy, &unlocked, 1, false,
++                                     __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
++        __atomic_fetch_add(&sony_rt_memory_skipped, 1, __ATOMIC_RELAXED);
++        return;
++    }
++    __atomic_store_n(&sample->commit, 0, __ATOMIC_RELEASE);
++    __atomic_store_n(&sample->pmap, (uint64_t)pmap, __ATOMIC_RELAXED);
++    __atomic_store_n(&sample->task, (uint64_t)current_task(), __ATOMIC_RELAXED);
++    __atomic_store_n(&sample->va, (uint64_t)va, __ATOMIC_RELAXED);
++    __atomic_store_n(&sample->pa, (uint64_t)pa, __ATOMIC_RELAXED);
++    __atomic_store_n(&sample->pte, (uint64_t)pte, __ATOMIC_RELAXED);
++    __atomic_store_n(&sample->wimg, (uint64_t)wimg, __ATOMIC_RELAXED);
++    __atomic_store_n(&sample->managed, (uint64_t)pa_valid(pa), __ATOMIC_RELAXED);
++    __atomic_store_n(&sample->commit, serial + 1, __ATOMIC_RELEASE);
++    __atomic_store_n(&sample->busy, 0, __ATOMIC_RELEASE);
++}
++void sony_rt_memory_dump(void);
++void
++sony_rt_memory_dump(void)
++{
++    uint64_t end = __atomic_load_n(&sony_rt_memory_serial, __ATOMIC_ACQUIRE);
++    uint64_t begin = end > 64 ? end - 64 : 0;
++    uint64_t skipped = __atomic_load_n(&sony_rt_memory_skipped, __ATOMIC_RELAXED);
++    kprintf("SONY_RT_MEMORY_POLICY rt_attr=%u io_attr=%u samples=%llu skipped=%llu stage=constructed\n",
++            CACHE_ATTRINDX_RT, CACHE_ATTRINDX_DISABLE, end, skipped);
++    for (uint64_t serial = begin; serial < end; ++serial) {
++        sony_rt_memory_sample_t *sample = &sony_rt_memory_samples[serial & 63];
++        unsigned unlocked = 0;
++        if (!__atomic_compare_exchange_n(&sample->busy, &unlocked, 1, false,
++                                         __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) continue;
++        uint64_t committed = __atomic_load_n(&sample->commit, __ATOMIC_ACQUIRE);
++        if (committed != serial + 1) {
++            __atomic_store_n(&sample->busy, 0, __ATOMIC_RELEASE);
++            continue;
++        }
++        uint64_t pmap = __atomic_load_n(&sample->pmap, __ATOMIC_RELAXED);
++        uint64_t task = __atomic_load_n(&sample->task, __ATOMIC_RELAXED);
++        uint64_t va = __atomic_load_n(&sample->va, __ATOMIC_RELAXED);
++        uint64_t pa = __atomic_load_n(&sample->pa, __ATOMIC_RELAXED);
++        uint64_t pte = __atomic_load_n(&sample->pte, __ATOMIC_RELAXED);
++        uint64_t wimg = __atomic_load_n(&sample->wimg, __ATOMIC_RELAXED);
++        uint64_t managed = __atomic_load_n(&sample->managed, __ATOMIC_RELAXED);
++        __atomic_store_n(&sample->busy, 0, __ATOMIC_RELEASE);
++        kprintf("SONY_RT_MEMORY_MAP serial=%llu pmap=%llx task=%llx va=%llx pa=%llx pte=%llx wimg=%llx managed=%llu stage=constructed\n",
++                serial, pmap, task, va, pa, pte, wimg, managed);
++    }
++}
++#endif
++
+ MARK_AS_PMAP_TEXT static pt_entry_t
+ wimg_to_pte(unsigned int wimg, pmap_paddr_t pa)
+ {
+@@ -6418,6 +6488,9 @@
+ 			 * in the PTE template. */
+ 			pte &= ~(ARM_PTE_ATTRINDXMASK | ARM_PTE_SHMASK);
+ 			pte |= pmap_get_pt_ops(pmap)->wimg_to_pte(wimg_bits, pa);
++#if defined(ARM64_BOARD_CONFIG_SDM835)
++			sony_rt_memory_note(pmap, v, pa, wimg_bits, pte);
++#endif
+ 
+ #if XNU_MONITOR
+ 			/* The regular old kernel is not allowed to remap PPL pages. */
+@@ -6559,6 +6632,9 @@
+ 			}
+ 
+ 			pte |= pmap_get_pt_ops(pmap)->wimg_to_pte(wimg_bits, pa);
++#if defined(ARM64_BOARD_CONFIG_SDM835)
++			sony_rt_memory_note(pmap, v, pa, wimg_bits, pte);
++#endif
+ 
+ #if XNU_MONITOR
+ 			pte = pmap_construct_io_pte(pa, pte);
+@@ -11062,6 +11138,14 @@
+ #endif /* defined(APPLE_ARM64_ARCH_FAMILY) && !APPLEVIRTUALPLATFORM */
+ 				goto pbscai_exit;
+ 			}
++#elif defined(ARM64_BOARD_CONFIG_SDM835)
++			if (__improbable((page_index & 15) == 0 && (page_index < page_cnt))) {
++#if defined(APPLE_ARM64_ARCH_FAMILY) && !APPLEVIRTUALPLATFORM
++				disable_dc_mva_ops();
++#endif /* defined(APPLE_ARM64_ARCH_FAMILY) && !APPLEVIRTUALPLATFORM */
++				enable_preemption();
++				goto pbscai_exit;
++			}
+ #endif /* XNU_MONITOR */
+ 		}
+ 
+@@ -11077,9 +11161,9 @@
+ 		page_index = 0;
+ 	}
+ 
+-#if XNU_MONITOR
++#if XNU_MONITOR || defined(ARM64_BOARD_CONFIG_SDM835)
+ pbscai_exit:
+-#endif /* XNU_MONITOR */
++#endif /* XNU_MONITOR || defined(ARM64_BOARD_CONFIG_SDM835) */
+ 	/* Assert page_index and state are within their range. */
+ 	assert(page_index < page_cnt || state == PMAP_BATCH_SET_CACHE_ATTRIBUTES_DONE);
+ 

@@ -1,0 +1,9 @@
+[Defines]
+  INF_VERSION = 0x00010019
+  BASE_NAME = SonyProbeWatchdogLib
+  FILE_GUID = 5d39ad34-ce54-4d63-97f2-382f1b85d8ea
+  MODULE_TYPE = BASE
+  VERSION_STRING = 0.1
+  LIBRARY_CLASS = SonyProbeWatchdogLib
+[Binaries.AARCH64]
+  LIB|SonyProbeWatchdog.lib|*

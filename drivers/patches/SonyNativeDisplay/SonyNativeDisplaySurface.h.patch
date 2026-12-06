@@ -1,0 +1,25 @@
+--- a/drivers/display/SonyNativeDisplay/SonyNativeDisplaySurface.h
++++ b/drivers/display/SonyNativeDisplay/SonyNativeDisplaySurface.h
+@@ -20,11 +20,13 @@
+     bool fPrepared = false, fDMAAttempted = false, fDMAPrepared = false;
+     bool fHardwareReading = false;
+     bool fCleanupFailed = false;
++    bool fSynchronizedOnce = false;
++    uint32_t fLastCleanedUnlockSeed = 0;
+     bool fail(IOReturn error) { fError = error; return false; }
+     bool releaseDMA();
+ public:
+     bool initWithSurface(IOSurface *, IOMapper *, const Display::Mode &);
+-    bool synchronize();
++    bool synchronize(bool allowCoherentSkip = false, bool *outSkipped = nullptr);
+     void exposed() { fHardwareReading = true; }
+     // Command-mode PP_DONE with auto-refresh disabled ends this read, but
+     // the prepared address may be reused under a later native read fence.
+@@ -36,6 +38,7 @@
+     UInt64 address() const { return fAddress; }
+     UInt32 rowBytes() const { return fRowBytes; }
+     IOReturn error() const { return fError; }
++    bool readBgrInto(uint8_t *dst, size_t dstBytes, size_t dstStride, UInt32 width, UInt32 height, bool *outNonBlack);
+     OSData *copyPixels(); // Explicit capture only, never the presentation path.
+     void free() APPLE_KEXT_OVERRIDE;
+ };

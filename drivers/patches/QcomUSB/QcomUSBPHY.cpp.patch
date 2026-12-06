@@ -1,0 +1,43 @@
+--- a/drivers/usb/QcomUSB/QcomUSBPHY.cpp
++++ b/drivers/usb/QcomUSB/QcomUSBPHY.cpp
+@@ -54,6 +54,7 @@
+     UInt64 serial = 0, lease = 0;
+     bool superSpeed = false, differential = false, opened = false, stopping = false;
+     UInt32 consumer = 0;
++    UInt32 deviceTrimOffset = 0;
+     USB::Role role=USB::Role::Device;
+     explicit State(IOService *nub) : provider(nub), bus(nub->getProvider()) {
+         provider->retain(); bus->retain(); lock = IOLockAlloc();
+@@ -67,6 +68,9 @@
+         if (!ClockController::valid(r.request) || r.request.version!=2 || r.request.size!=sizeof(r) ||
+             r.controller!=controller || r.consumer!=consumer || r.flags || r.request.operation!=operation || r.request.id!=id)
+             return USB::Result::HardwareError;
++        if (deviceTrimOffset && status != kIOReturnSuccess)
++            IOLog("SONY_USB_PHY clock_provider=%u operation=%u id=%u status=%x\n",
++                static_cast<unsigned>(controller), static_cast<unsigned>(operation), id, status);
+         value = r.request.value; return result(status);
+     }
+     IOReturn release() {
+@@ -99,7 +103,8 @@
+         // contents. Unlike a controller status register, this is not a test
+         // for an inaccessible bus. Check the mapping bounds instead.
+         if (calibration && calibration->failed()) return kIOReturnIOError;
+-        return nativeResult(usb2->start((fuse >> 16) & 15,role));
++        const auto offset = role == USB::Role::Device ? deviceTrimOffset : 0;
++        return nativeResult(usb2->start((fuse >> 16) & 15, role, offset));
+     }
+ };
+ 
+@@ -136,6 +141,12 @@
+                 s.differential = cell(static_cast<const UInt8 *>(reference->getBytesNoCopy()));
+             } else if (provider->getProperty("qcom,usb-phy-differential-ref")) goto fail;
+         }
++        if (auto *object = provider->getProperty("qcom,usb-phy-otp-trim-offset")) {
++            auto *offset = OSDynamicCast(OSData, object);
++            if (s.superSpeed || !third || !offset || offset->getLength() != 4) goto fail;
++            s.deviceTrimOffset = cell(static_cast<const UInt8 *>(offset->getBytesNoCopy()));
++            if (s.deviceTrimOffset > 15) goto fail;
++        }
+         s.consumer = s.superSpeed ? ClockController::USB3PHYConsumer : ClockController::USB2PHYConsumer;
+         if (!s.resources.configure(s.superSpeed, s.differential, rails, railCount)) goto fail;
+         if (!provider->open(this)) goto fail;

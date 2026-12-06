@@ -1,0 +1,133 @@
+--- a/drivers/security/QcomSCM/QcomSCM.cpp
++++ b/drivers/security/QcomSCM/QcomSCM.cpp
+@@ -1,7 +1,10 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ #include "QcomSCM.h"
+ #include "SCMPAS.h"
++#include "SonySCMTransport.h"
+ #include "SMCCC.h"
++#include "../../power/QcomRPM/ScmPasClockBackend.h"
++#include "../../power/QcomRPM/ScmPasBusLease.h"
+ #include <SecureFirmwareProtocol.h>
+ #include <SecureMonitorAction.h>
+ #include <IOKit/IOLib.h>
+@@ -29,6 +32,34 @@
+     default: return kIOReturnIOError;
+     }
+ }
++Status secureBusStatus(QcomPower::Status value) {
++    switch(value) {
++    case QcomPower::OK:return Status::OK;
++    case QcomPower::Invalid:return Status::Invalid;
++    case QcomPower::Unsupported:case QcomPower::NotReady:return Status::Unsupported;
++    case QcomPower::Busy:return Status::Busy;
++    case QcomPower::Denied:return Status::Denied;
++    default:return Status::Ambiguous;
++    }
++}
++struct PasBusExchange {
++    IOService *bus;
++    const OSSymbol *function=OSSymbol::withCStringNoCopy(ClockController::Function);
++    explicit PasBusExchange(IOService *value):bus(value){}
++    QcomPower::Status operator()(ClockController::TargetedRequest &request) {
++        using namespace QcomPower;
++        if(!bus || !function)return NotReady;
++        const IOReturn status=bus->callPlatformFunction(function,false,&request.request,nullptr,nullptr,nullptr);
++        if(status==kIOReturnSuccess)return OK;
++        if(status==kIOReturnBadArgument)return Invalid;
++        if(status==kIOReturnUnsupported)return Unsupported;
++        if(status==kIOReturnNotPermitted)return Denied;
++        if(status==kIOReturnBusy)return Busy;
++        if(status==kIOReturnNotReady || status==kIOReturnOffline || status==kIOReturnNotAttached)return NotReady;
++        if(status==kIOReturnTimeout)return TimedOut;
++        return Stale;
++    }
++};
+ struct Monitor {
+     void smc(QcomSecure::Registers &r) {
+         QcomSecure::smc(r);
+@@ -40,15 +71,18 @@
+ struct QcomSCM::State {
+     IOService *provider, *bus, *owner = nullptr;
+     IOLock *lock = nullptr, *monitorLock = nullptr;
++    PasBusExchange busExchange;
++    QcomPower::ScmPasClockBackend<PasBusExchange> busBackend{busExchange};
++    QcomPower::ScmPasBusLease<decltype(busBackend)> busLease{busBackend};
+     Monitor monitor;
+-    QcomSecure::Transport<Monitor> transport{monitor};
+-    QcomSecure::PAS<QcomSecure::Transport<Monitor>> pas{transport};
++    QcomSecure::SonyTransport<Monitor> transport{monitor};
++    QcomSecure::PAS<QcomSecure::SonyTransport<Monitor>> pas{transport};
+     IOBufferMemoryDescriptor *metadata = nullptr;
+     IOMemoryDescriptor *region = nullptr;
+     uint64_t serial = 0, token = 0, capabilities = 0;
+     unsigned activeActions = 0;
+     bool stopping = false, metadataPrepared = false, regionPrepared = false;
+-    explicit State(IOService *nub) : provider(nub), bus(nub->getProvider()) {
++    explicit State(IOService *nub) : provider(nub), bus(nub->getProvider()), busExchange(bus) {
+         provider->retain(); if (bus) bus->retain();
+         lock = IOLockAlloc(); monitorLock = IOLockAlloc();
+     }
+@@ -227,20 +261,36 @@
+     else if (r->action == SecureFirmware::Action::Acquire) {
+         if (s.token) status = Status::Busy;
+         else if (!s.capabilities || s.serial == UINT64_MAX) status = Status::Unsupported;
+-        else { s.token = ++s.serial; r->token = s.token; retain(); status = Status::OK; }
++        else {
++            // Complete 13-resource capability validation precedes all votes.
++            // A legacy USB8 declaration cannot authorize a PAS transaction.
++            const auto epoch=++s.serial;
++            const auto acquired=s.busLease.acquire(epoch);
++            status=secureBusStatus(acquired);
++            if(acquired==QcomPower::OK) {s.token=epoch;r->token=epoch;retain();}
++            else if(!s.busLease.empty()) {status=Status::Ambiguous;pin();}
++        }
+     } else if (!s.token || r->token != s.token) status = Status::Denied;
+     else {
+         const bool secure = r->action != SecureFirmware::Action::Validate && r->action != SecureFirmware::Action::Release;
+         if (secure) IOLockLock(s.monitorLock);
+         // A QSEE action can quarantine the monitor while PAS waits for it.
+         if (quarantined()) status = Status::Ambiguous;
++        else if(s.busLease.pinned() || (r->action!=SecureFirmware::Action::Release &&
++            s.busLease.check(s.token)!=QcomPower::OK)) {status=Status::Ambiguous;pin();}
+         else switch (r->action) {
+         case SecureFirmware::Action::Resume:
+             status = s.capabilities & SecureFirmware::RemoteState ? s.pas.resume() : Status::Unsupported; break;
+         case SecureFirmware::Action::Validate:
+             status = s.pas.phase() == QcomSecure::Phase::Faulted ? Status::Ambiguous : Status::OK; break;
+         case SecureFirmware::Action::Release:
+-            if (!s.metadata && !s.region && s.pas.release()) { s.token = 0; r->token = 0; unpin = true; status = Status::OK; }
++            if (!s.metadata && !s.region && s.pas.release()) {
++                const auto released=s.busLease.release(s.token);
++                status=secureBusStatus(released);
++                if(released==QcomPower::OK) {s.token=0;r->token=0;unpin=true;}
++                else if(s.busLease.pinned()) {status=Status::Ambiguous;pin();}
++                // Known rejection retains the session/token for explicit cleanup.
++            }
+             else status = Status::Busy;
+             break;
+         case SecureFirmware::Action::InitImage:
+@@ -290,13 +340,13 @@
+ bool QcomSCM::requestTerminate(IOService *, IOOptionBits) {
+     if (!fState || !fState->lock) return !quarantined();
+     auto &s = *fState; IOLockLock(s.lock);
+-    const bool allowed = !s.owner && !s.token && !s.metadata && !s.region && !s.activeActions && !quarantined();
++    const bool allowed = !s.owner && !s.token && !s.metadata && !s.region && !s.activeActions && s.busLease.empty() && !quarantined();
+     IOLockUnlock(s.lock); return allowed;
+ }
+ void QcomSCM::stop(IOService *provider) {
+     if (fState && fState->lock) {
+         auto &s = *fState; IOLockLock(s.lock); __atomic_store_n(&s.stopping, true, __ATOMIC_RELEASE);
+-        if (s.owner || s.token || s.metadata || s.region || s.activeActions) pin();
++        if (s.owner || s.token || s.metadata || s.region || s.activeActions || !s.busLease.empty()) pin();
+         IOLockUnlock(s.lock);
+     }
+     if (quarantined()) return;
+@@ -306,6 +356,7 @@
+ void QcomSCM::free() {
+     if (quarantined()) return;
+     if (fState) {
++        OSSafeReleaseNULL(fState->busExchange.function);
+         OSSafeReleaseNULL(fState->provider); OSSafeReleaseNULL(fState->bus);
+         if (fState->lock) IOLockFree(fState->lock);
+         if (fState->monitorLock) IOLockFree(fState->monitorLock);

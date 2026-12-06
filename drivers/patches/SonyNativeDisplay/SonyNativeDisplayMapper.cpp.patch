@@ -1,0 +1,35 @@
+--- a/drivers/display/SonyNativeDisplay/SonyNativeDisplayMapper.cpp
++++ b/drivers/display/SonyNativeDisplay/SonyNativeDisplayMapper.cpp
+@@ -149,16 +149,16 @@
+     }
+ };
+ 
+-SonyNativeDisplayMapper *SonyNativeDisplayMapper::create(SonyNativeDisplay *owner,IOService *provider,const Display::Mode &mode,uint64_t address) {
+-    if(!owner || !provider || provider->getProperty("iommu-parent") || (reinterpret_cast<uintptr_t>(IOMapper::gSystem)&3))return nullptr;
++SonyNativeDisplayMapper *SonyNativeDisplayMapper::create(SonyNativeDisplay *owner,IOService *provider,const Display::Mode &,uint64_t address) {
++    if(!owner || !provider || provider->getProperty("iommu-parent"))return nullptr;
+     auto *data=OSDynamicCast(OSData,provider->getProperty(Display::MMU::Property));
+     if(!data || data->getLength()!=sizeof(Display::MMU::Handoff))return nullptr;
+     auto *mapper=new SonyNativeDisplayMapper;
+     if(!mapper || !mapper->init()){if(mapper)mapper->release();return nullptr;}
+     mapper->fState=new State;if(!mapper->fState){mapper->release();return nullptr;}
+     auto &s=*mapper->fState;memcpy(&s.handoff,data->getBytesNoCopy(),sizeof(s.handoff));
+-    if(!s.handoff.valid() || s.handoff.framebuffer!=mode.framebufferAddress ||
+-        s.handoff.framebufferBytes!=mode.framebufferSize || s.handoff.deviceAddress!=address){mapper->release();return nullptr;}
++    if(!s.handoff.valid() || s.handoff.framebuffer!=0x9d400000ULL ||
++        s.handoff.framebufferBytes!=((SonyPanel::Bytes+4095u)&~4095u) || s.handoff.deviceAddress!=address){mapper->release();return nullptr;}
+     s.owner=owner;owner->retain();s.provider=provider;provider->retain();s.lock=IOLockAlloc();
+     if(!s.lock || !(mapper->fAttached=mapper->attach(provider)) || !mapper->start(provider)) {mapper->shutdown();mapper->release();return nullptr;}
+     mapper->fStarted=true;
+@@ -189,9 +189,9 @@
+         auto *spec=OSDynamicCast(OSData,specs->getObject(n));int type=0;
+         if(!spec || spec->getLength()!=8 || !controllers->getObject(n) || !controllers->getObject(0) ||
+             !controllers->getObject(n)->isEqualTo(controllers->getObject(0)) ||
+-            provider->getInterruptType(n,&type)!=kIOReturnSuccess || type!=kIOInterruptTypeLevel)return false;
++            provider->getInterruptType(n,&type)!=kIOReturnSuccess || type!=(n?kIOInterruptTypeLevel:kIOInterruptTypeEdge))return false;
+         const auto *words=static_cast<const uint32_t *>(spec->getBytesNoCopy());
+-        if(words[1]!=1 || words[0]!=(n?Display::MMU::Interrupts[n-1]:115u))return false;
++        if(words[1]!=(n?1u:0u) || words[0]!=(n?Display::MMU::Interrupts[n-1]:115u))return false;
+     }
+     s.mmcc.map=provider->mapDeviceMemoryWithIndex(2,kIOMapInhibitCache);
+     if(!s.mmcc.map || !Display::MMU::resourcesLive(s.mmcc))return false;

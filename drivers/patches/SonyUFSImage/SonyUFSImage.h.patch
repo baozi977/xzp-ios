@@ -1,0 +1,13 @@
+--- a/drivers/storage/SonyUFSImage/SonyUFSImage.h
++++ b/drivers/storage/SonyUFSImage/SonyUFSImage.h
+@@ -11,8 +11,8 @@
+     uint32_t *cowMap=nullptr;
+     uint8_t *cowChunks[16]={};
+     XZVolatileImage cow;
+-    bool online=false,volatileMode=false;
+-    uint64_t writes=0;
++    bool online=false,volatileMode=false,persistMode=false;
++    uint64_t writes=0,mediaBlocks=3089408,mediaBytes=12654215168ULL;
+ public:
+     bool start(IOService *) APPLE_KEXT_OVERRIDE;
+     void free() APPLE_KEXT_OVERRIDE;

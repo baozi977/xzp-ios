@@ -1,0 +1,9 @@
+[Defines]
+  INF_VERSION = 0x00010019
+  BASE_NAME = SonyNpaCaptureLib
+  FILE_GUID = aa747eb2-a10b-48b3-a254-2c8b742cc319
+  MODULE_TYPE = BASE
+  VERSION_STRING = 0.1
+  LIBRARY_CLASS = SonyNpaCaptureLib
+[Binaries.AARCH64]
+  LIB|SonyNpaCapture.lib|*

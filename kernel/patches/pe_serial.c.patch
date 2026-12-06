@@ -1,0 +1,128 @@
+--- a/kernel/pexpert/arm/pe_serial.c
++++ b/kernel/pexpert/arm/pe_serial.c
+@@ -125,7 +125,65 @@
+ 
+ /* USB is a late, optional transport. Early output stays in bounded RAM until
+  * the resource-owning CDC driver has enumerated and a host opens the port. */
++#include "SonyUsbBootLogFormat.h"
+ static struct usb_console_buffer usb_console;
++static char sony_usb_run[33];
++static bool sony_usb_tx_started;
++static bool sony_usb_live_queued;
++
++static void
++sony_usb_console_literal(const char *message)
++{
++    while (*message) usb_console_putc(&usb_console, *message++);
++}
++
++static void
++sony_usb_console_hex32(unsigned value)
++{
++    static const char digits[] = "0123456789abcdef";
++    for (int shift = 28; shift >= 0; shift -= 4)
++        usb_console_putc(&usb_console, digits[(value >> shift) & 15]);
++}
++
++static void
++sony_usb_console_select(void)
++{
++    const DeviceTreeNode *chosen;
++    const char *run;
++    unsigned length;
++    if (SecureDTFindNodeWithStringProperty("name", "chosen", &chosen) != kSuccess ||
++        SecureDTGetProperty(chosen, "sony-usb-cdc-run", (const void **)&run, &length) != kSuccess ||
++        length != sizeof(sony_usb_run) || run[32] != '\0')
++        return;
++    for (unsigned i = 0; i < 32; ++i) {
++        if (!((run[i] >= '0' && run[i] <= '9') || (run[i] >= 'a' && run[i] <= 'f')))
++            return;
++    }
++    memcpy(sony_usb_run, run, sizeof(sony_usb_run));
++    usb_console_select(&usb_console, true);
++    const SonyUsbBootLogPacket *log = NULL;
++    unsigned log_size = 0;
++    if (SecureDTGetProperty(chosen, SONY_USB_BOOT_LOG_PROPERTY, (const void **)&log, &log_size) == kSuccess &&
++        SonyUsbBootLogValid(log, log_size)) {
++        sony_usb_console_literal("SONY_USB_UEFI_BEGIN run=");
++        sony_usb_console_literal(sony_usb_run);
++        sony_usb_console_literal(" bytes=");
++        sony_usb_console_hex32(log->used);
++        sony_usb_console_literal(" dropped=");
++        sony_usb_console_hex32(log->dropped);
++        sony_usb_console_literal(" fnv=");
++        sony_usb_console_hex32(log->checksum);
++        usb_console_putc(&usb_console, '\n');
++        for (unsigned i = 0; i < log->used; ++i) usb_console_putc(&usb_console, log->bytes[i]);
++        sony_usb_console_literal("\nSONY_USB_UEFI_END\n");
++    }
++    const char *prefix = "SONY_USB_CDC_EARLY run=";
++    for (const char *p = prefix; *p; ++p)
++        usb_console_putc(&usb_console, *p);
++    for (const char *p = sony_usb_run; *p; ++p)
++        usb_console_putc(&usb_console, *p);
++    usb_console_putc(&usb_console, '\n');
++}
+ 
+ unsigned ml_usb_console_read_tx(void *bytes, unsigned count);
+ unsigned ml_usb_console_write_rx(const void *bytes, unsigned count);
+@@ -134,7 +192,26 @@
+ unsigned
+ ml_usb_console_read_tx(void *bytes, unsigned count)
+ {
+-	return usb_console_read_tx(&usb_console, bytes, count);
++	unsigned copied = usb_console_read_tx(&usb_console, bytes, count);
++    if (copied) {
++        __atomic_store_n(&sony_usb_tx_started, true, __ATOMIC_RELEASE);
++        return copied;
++    }
++
++    /* Offer the live marker after the normal backlog has been drained.
++     * The CDC client only calls this while pumping its active data endpoint.
++     */
++    static const char prefix[] = "SONY_USB_CDC_LIVE run=";
++    const unsigned bytes_needed = sizeof(prefix) - 1 + sizeof(sony_usb_run);
++    if (!bytes || count < bytes_needed || !usb_console.selected ||
++        !__atomic_load_n(&usb_console.online, __ATOMIC_ACQUIRE) ||
++        !__atomic_load_n(&sony_usb_tx_started, __ATOMIC_ACQUIRE) ||
++        __atomic_exchange_n(&sony_usb_live_queued, true, __ATOMIC_ACQ_REL))
++        return 0;
++    memcpy(bytes, prefix, sizeof(prefix) - 1);
++    memcpy((char *)bytes + sizeof(prefix) - 1, sony_usb_run, sizeof(sony_usb_run) - 1);
++    ((char *)bytes)[bytes_needed - 1] = '\n';
++    return bytes_needed;
+ }
+ 
+ unsigned
+@@ -924,7 +1001,10 @@
+ int
+ serial_init(void)
+ {
+-    uart_initted = true; serial_do_transmit = 1; return 1;
++    if (!uart_initted) sony_usb_console_select();
++    uart_initted = true;
++    serial_do_transmit = 1;
++    return 1;
+ }
+ 
+ /**
+@@ -1040,7 +1120,9 @@
+ MARK_AS_HIBERNATE_TEXT void
+ uart_putc_options(char c, bool poll)
+ {
+-    (void)poll; xzpios_m1_log_putc(c);
++    (void)poll;
++    xzpios_m1_log_putc(c);
++    usb_console_putc(&usb_console, c);
+ }
+ 
+ /**
+@@ -1064,7 +1146,7 @@
+ uart_puts_force_poll(
+ 	const char *str)
+ {
+-    while (*str) xzpios_m1_log_putc(*str++);
++    while (*str) uart_putc_options(*str++, true);
+ }
+ 
+ /**

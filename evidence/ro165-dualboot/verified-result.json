@@ -1,0 +1,119 @@
+{
+  "passed": true,
+  "candidate": "ro165",
+  "run_id": "0f19ecee84394ad7a7a3be33e8b4f10a",
+  "timestamp_utc": "2026-12-02T13:06:37.763141+00:00",
+  "device": "Sony Xperia XZ Premium (SO-04J / MSM8998)",
+  "target_os": "iOS 18.7.10 (22H374) / Darwin 24.6.0 (xnu-11417.140.69)",
+  "boot_partition_written": false,
+  "single_temporary_fastboot_boot": true,
+  "kernel": {
+    "passed": true,
+    "kernel_sha256": "b346ff6b1cf0d94e147e5cb8b6ef341eb4bf6ba573ae9d69c187d2f97f392ff2",
+    "production_source_restored": true,
+    "m0_tree_count": 734,
+    "m0_tree_sha256": "d654dbf8207e60310c7aca6be505d4f2977dfbd2bee0f6dbeb1f06887fd5fefd"
+  },
+  "systemos_dsc": {
+    "passed": true,
+    "source_sha256": "617c55c3c1b27944a976ae1be22a88068a1e62a157610ddc13d8c8a849e16192",
+    "derived_sha256": "4e4d86ba99206e70dc047ac3864d9139f6791b6bff7f07d71b75394b821acb73",
+    "cache17_untouched_sha256": "e364b2273a68dd28b9bb1e780c4caf2d587b0d32de0b610fc4bc24aea74481b4",
+    "trustcache_sha256": "f246b9edbcebe7de9e484466deb4e6fc327284e4037d301786bc8483cff2e35e",
+    "trustcache_entries": 5,
+    "changed_blocks": 49,
+    "cache_suffixes": [
+      "09",
+      "15",
+      "25",
+      "40",
+      "54"
+    ]
+  },
+  "collection": {
+    "passed": true,
+    "collection_sha256": "06ddffef68ed6fab5771a30b5eb8084adc054676a6caea2b3533b035dc0b0a9e",
+    "collection_bytes": 38846464,
+    "trustcache_sha256": "656c93e89765ba5ae67cb2de8d35b15c9ffda16f2873d22cee362243290b0b55",
+    "trustcache_modules": 10,
+    "gpu_frames": {
+      "submitNative": 448,
+      "submitNative_lambda_max": 1248,
+      "retireJobs": 192,
+      "finishJob": 512,
+      "panic_chain_sum": 1152
+    },
+    "usb_retireNub_frame": 160
+  },
+  "apfs_dualboot_image": {
+    "passed": true,
+    "apfsck_passed": true,
+    "bytes": 25769803776,
+    "image_sha256": "e27681a623333ea7343a3230de9c771ccf56834e9db234f1d7833a4cef43f88c",
+    "zst_bytes": 7306180085,
+    "zst_sha256": "23b4b7af3f9e660ab146b31271e229b4de2840cc66b673f9c98d9caa77031a6c",
+    "provision_extent_count": 227,
+    "provision_fixture_preserved": true
+  },
+  "firmware_and_qemu": {
+    "passed": true,
+    "boot_sha256": "39a03a53c3001e557f3d903b7fc57aea4d120c19471b7a3a6340ce98b4f458b8",
+    "image_sha256": "cc7e4d78574755eb2e65fac0797a530db50f3b0346671c1459931443e50f579b",
+    "image_bytes": 41056080,
+    "image_end": "0x827a7750",
+    "qemu_passed": true,
+    "loader_return_after_seconds": 900
+  },
+  "live_telemetry": {
+    "timing": {
+      "cdc_open_elapsed": 16.5,
+      "pong2_elapsed": 21.04,
+      "saw_live_banner": true
+    },
+    "settle": {
+      "apps": 35,
+      "mig": 1,
+      "elapsed": 281.9,
+      "stable_ticks": 2
+    },
+    "cdc_live_counters": {
+      "dma_quarantine_hits": 0,
+      "usb_terminate_sync_hits": 0,
+      "usb_thread_timed_out_hits": 0
+    },
+    "cdc_final_counters": {
+      "dma_quarantine_hits": 207,
+      "usb_terminate_sync_hits": 0,
+      "usb_thread_timed_out_hits": 0,
+      "ephemeral_skip_init_hits": 0
+    },
+    "iortc_wait_timed_out_count": 0,
+    "qcom_pmic_rtc_ready": true,
+    "sony_aks_lab_state_transparencyd_intercepted": true,
+    "qcom_buttons_clean_log_count": 56,
+    "qcom_pmic_clean_log_count": 33,
+    "qcom_buttons_sample_events": [
+      "QcomButtons: native HID ready (power, volume up, volume down)",
+      "QcomButtons:0x1000001a0 open by IOHIDEventDriver:0x1000001ac (0x0)",
+      "QcomButtons: HID input 0x0 -> 0x4",
+      "QcomButtons: HID input 0x4 -> 0x0",
+      "QcomButtons: HID input 0x0 -> 0x4",
+      "QcomButtons: HID input 0x4 -> 0x0",
+      "QcomButtons: HID input 0x0 -> 0x2",
+      "QcomButtons: HID input 0x2 -> 0x0",
+      "QcomButtons: HID input 0x0 -> 0x2",
+      "QcomButtons: HID input 0x2 -> 0x0",
+      "QcomButtons: HID input 0x0 -> 0x1",
+      "QcomButtons: HID input 0x1 -> 0x2"
+    ],
+    "metal_device_ready": true
+  },
+  "android_recovery": {
+    "boot_hash_unchanged": true,
+    "fota_hash_unchanged": true,
+    "fixture_hash_unchanged": true,
+    "pstore_captured": true,
+    "kernel_log_verified": true,
+    "return_png_verified": true
+  }
+}

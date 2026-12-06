@@ -1,0 +1,71 @@
+--- a/drivers/usb/QcomUSB/QcomUSBCDC.cpp
++++ b/drivers/usb/QcomUSB/QcomUSBCDC.cpp
+@@ -3,6 +3,7 @@
+ #include "QcomUSB.h"
+ #include "USBCDCACM.h"
+ #include "USBConsoleBridge.h"
++#include "SonyUsbDiagnostic.h"
+ #include "USBIODMA.h"
+ #include "DWC3Control.h"
+ #include "DWC3DeviceReset.h"
+@@ -44,6 +45,8 @@
+     Transfer out, in, notify;
+     DWC3::DeviceReset<DWC3::Core<USB::MMIO>, decltype(control), Transfer> busReset;
+     ACM acm;
++    SonyUsbDma::Diagnostic diagnostic;
++    const bool sonyDiagnostic;
+     uint64_t epoch, serial = 0, token = 0, controlDeadline = 0, stopDeadline = 0;
+     USB::Speed speed = USB::Speed::Unknown;
+     USB::SetupPacket setup{};
+@@ -63,6 +66,7 @@
+         descriptors(memory), controlData(memory), bulkOut(memory), bulkIn(memory), notification(memory),
+         control(core, io), out(core, io), in(core, io), notify(core, io), busReset(core, control, out, in, notify),
+         acm(uint16_t(vid), uint16_t(pid)),
++        sonyDiagnostic(provider->getProperty("SonyUSBDiagnostic") == kOSBooleanTrue),
+         epoch(provider->epoch()) { nub->retain(); loop->retain(); }
+     template<class F> IOReturn gated(F function) {
+         return gate->runAction([](OSObject *, void *arg, void *, void *, void *) -> IOReturn {
+@@ -106,6 +110,7 @@
+     // proved. Parent isolation is the only alternate proof; no bare timeout
+     // permits reclaiming these buffers or touching reset-held MMIO.
+     bool offline() {
++        diagnostic.reset();
+         running = false; ml_usb_console_set_enabled(false);
+         if (irq) irq->disable();
+         if (timer) timer->cancelTimeout();
+@@ -230,6 +235,7 @@
+         }
+         stopDeadline = 0;
+         if (all) {
++            diagnostic.reset();
+             configured = false; ml_usb_console_set_enabled(false); rxReady = false;
+             if (core.beginEndpointConfiguration(2) != Result::Success) { fault = true; return; }
+             if (response.value) for (unsigned ep : endpoints) {
+@@ -309,14 +315,22 @@
+             // Keep the unaccepted suffix in this DMA buffer. No next OUT is
+             // queued until the console has room, so the host sees USB NAK
+             // backpressure instead of losing input on ring/trylock contention.
+-            const auto result = ACM::drainReceive(static_cast<const uint8_t *>(bulkOut.bytes()), rxBytes,
+-                rxOffset, [](const uint8_t *bytes, unsigned count) { return ml_usb_console_write_rx(bytes, count); });
+-            if (!accepted(result)) { fault = true; return; }
+-            if (result == Result::Success) rxReady = false;
++            const auto *input = static_cast<const uint8_t *>(bulkOut.bytes());
++            if (sonyDiagnostic) {
++                if (acm.terminalOpen()) diagnostic.receive(input, rxBytes);
++                rxReady = false;
++            } else {
++                const auto result = ACM::drainReceive(input, rxBytes, rxOffset,
++                    [](const uint8_t *bytes, unsigned count) { return ml_usb_console_write_rx(bytes, count); });
++                if (!accepted(result)) { fault = true; return; }
++                if (result == Result::Success) rxReady = false;
++            }
+         }
+         if (!rxReady && !acm.stalled(ACM::Out) && !out.ownsBuffers() && !submit(ACM::Out, ACM::BufferBytes)) fault = true;
+         if (acm.terminalOpen() && !acm.stalled(ACM::In) && !in.ownsBuffers()) {
+-            const unsigned bytes = ml_usb_console_read_tx(bulkIn.bytes(), ACM::BufferBytes);
++            auto *output = static_cast<uint8_t *>(bulkIn.bytes());
++            unsigned bytes = sonyDiagnostic ? diagnostic.reply(output, ACM::BufferBytes) : 0;
++            if (!bytes) bytes = ml_usb_console_read_tx(output, ACM::BufferBytes);
+             if (bytes && !submit(ACM::In, bytes)) fault = true;
+         }
+         if (acm.needsNotification() && !acm.stalled(ACM::Notify) && !notify.ownsBuffers()) {
