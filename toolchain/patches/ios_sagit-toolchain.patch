@@ -1,0 +1,75 @@
+diff --git aa/scripts/toolchain.py bb/scripts/toolchain.py
+index 44e542f..390cd30 100644
+--- aa/scripts/toolchain.py
++++ bb/scripts/toolchain.py
+@@ -696,7 +696,8 @@ def shim(name, args):
+         exec_tool(PREFIX / 'libexec/mig-driver', args)
+     if name == 'host-cc':
+         base = TOOLS / 'src/cctools-port/cctools'
+-        flags = ['-D__DARWIN_UNIX03', '-DHAVE_BCMP', '-DHAVE_BZERO', '-DHAVE_BCOPY',
++        extra_inc = [f'-I{p}' for p in os.environ.get('XZPIOS_HOST_INCLUDE_DIRS', '').split(':') if p]
++        flags = extra_inc + ['-D__DARWIN_UNIX03', '-DHAVE_BCMP', '-DHAVE_BZERO', '-DHAVE_BCOPY',
+                  '-DHAVE_INDEX', '-DHAVE_RINDEX', '-D__private_extern__=extern', '-DO_SYMLINK=0',
+                  '-include', 'bsd/stdlib.h', '-include', 'bsd/string.h', '-include', 'bsd/unistd.h',
+                  f'-I{TOOLS}/compat', f'-I{base}/include', f'-I{base}/include/foreign']
+@@ -1773,10 +1774,10 @@ def driver_compile_flags():
+ 
+ def driver_language_flags(cpp):
+     return ['-std=gnu++17', '-fapple-kext', '-fno-exceptions', '-fno-rtti',
+-            '-fc++-static-destructors=none'] if cpp else ['-std=gnu11']
++            '-fno-c++-static-destructors'] if cpp else ['-std=gnu11']
+ 
+ 
+-def build_drivers(jobs, sources=None):
++def build_drivers(jobs, sources=None, kernel_path=None):
+     """Build real MH_KEXT_BUNDLEs with XNU headers and Apple's kmod stubs."""
+     prepare_driver_sdk(jobs)
+     common = driver_compile_flags()
+@@ -1849,7 +1850,7 @@ def build_drivers(jobs, sources=None):
+         if name == 'QcomSCM':
+             (bundle / 'Resources').mkdir(exist_ok=True)
+             shutil.copyfile(source / 'NOTICE.txt', bundle / 'Resources/NOTICE.txt')
+-    verify_drivers(sources)
++    verify_drivers(sources, kernel_path)
+ 
+ 
+ def driver_macho(path):
+@@ -1935,7 +1936,7 @@ def driver_kpi_patterns(libraries):
+     return patterns
+ 
+ 
+-def verify_drivers(sources=None):
++def verify_drivers(sources=None, kernel_path=None):
+     for relative in driver_configuration().get('source_manifests', []):
+         manifest = DRIVERS_ROOT / relative
+         for name, source in json.loads(manifest.read_text()).items():
+@@ -1968,7 +1969,7 @@ def verify_drivers(sources=None):
+                        'personalities': info.get('IOKitPersonalities', {})})
+         reports.append(report)
+     nm = subprocess.check_output([BIN / 'arm-apple-darwin11-nm', '-j', '-U',
+-                                 BUILD / 'output' / (KERNEL_FILE + '.unstripped')], text=True)
++                                 (Path(kernel_path) if kernel_path is not None else BUILD / 'output' / (KERNEL_FILE + '.unstripped'))], text=True)
+     kernel_symbols = set(nm.splitlines())
+     by_id = {r['identifier']: r for r in reports}
+     needed = {dependency for report in reports for dependency in report['libraries']}
+@@ -2738,17 +2739,17 @@ qgpu_standalone_source(const char *source, unsigned stage, struct gl_context *ct
+     text = text.split(marker)[0]
+     text += '''
+ # Project adapter: only compiler libraries; no Gallium device/DRM backend.
+-qcom_llvm = host_machine.system() == 'darwin' ? cpp.find_library('LLVM') : cpp.find_library('LLVM-23')
++qcom_llvm = host_machine.system() == 'darwin' ? cpp.find_library('LLVM', dirs: ['@TARGET_SDK_LIB@']) : cpp.find_library('LLVM-23', dirs: ['@LLVM23_HOST_LIB@'])
+ qcom_gpu_compiler = shared_library('QcomGPUCompiler', ['QcomBackend.c', 'QcomAIRNIR.cpp'],
+   name_prefix: '', gnu_symbol_visibility: 'hidden',
+-  cpp_args: ['-fexceptions', '-Wno-deprecated-declarations'],
++  cpp_args: ['-fexceptions', '-Wno-deprecated-declarations'] + (host_machine.system() == 'darwin' ? [] : ['-I@LLVM23_HOST_INC@']),
+   link_args: host_machine.system() == 'darwin' ? ['-Wl,-install_name,@loader_path/QcomGPUCompiler.dylib', '-Wl,-adhoc_codesign'] : [],
+   include_directories: [inc_freedreno, inc_include, inc_src, inc_mesa, inc_mapi, inc_gallium, inc_gallium_aux,
+     include_directories('@QCOM_LLVM_HEADERS@'), include_directories('@QCOM_PROTOCOL_HEADERS@')],
+   dependencies: [idep_nir, idep_mesautil, qcom_llvm],
+   link_with: [libfreedreno_ir3, libglsl_standalone],
+   build_by_default: false)
+-'''.replace('@QCOM_LLVM_HEADERS@',str(llvm_headers)).replace('@QCOM_PROTOCOL_HEADERS@',str(DRIVERS_ROOT/'include'))
++'''.replace('@QCOM_LLVM_HEADERS@',str(llvm_headers)).replace('@QCOM_PROTOCOL_HEADERS@',str(DRIVERS_ROOT/'include')).replace('@TARGET_SDK_LIB@',str(sdk/'usr/lib')).replace('@LLVM23_HOST_LIB@',os.environ.get('LLVM23_HOST_LIB','/usr/lib/x86_64-linux-gnu')).replace('@LLVM23_HOST_INC@',os.environ.get('LLVM23_HOST_INC','/usr/lib/llvm-23/include'))
+     if meson_file.read_text() != text: meson_file.write_text(text)
+     cross = root / 'ios.ini'
+     # Direct Clang invocation keeps Meson probes and final objects on the same

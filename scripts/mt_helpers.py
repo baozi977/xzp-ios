@@ -1,4 +1,4 @@
-"""4-core multi-threaded helpers for Precision 5510 xzpios builds & verification."""
+"""Multi-threaded helpers for XZPIOS builds & verification."""
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
@@ -10,8 +10,8 @@ import subprocess
 CPU_COUNT = os.cpu_count() or 4
 
 
-def _hash_slice(args: tuple[memoryview, int, int, int]) -> bytes:
-    mv, start_page, end_page, limit, page_size = args[0], args[1], args[2], args[3], args[4]
+def _hash_slice(args: tuple[memoryview, int, int, int, int]) -> bytes:
+    mv, start_page, end_page, limit, page_size = args
     sha256 = hashlib.sha256
     out = bytearray((end_page - start_page) * 32)
     idx = 0
@@ -77,10 +77,10 @@ def resign_cache_mt(original: bytes | bytearray, modified: bytes | bytearray, wo
     old = sha256_pages_mt(original, limit, page_size, workers=workers)
     if cd[hashes:] != old:
         raise ValueError('original cache code-page mismatch')
-    name = b'org.darwin.development.shared-cache\0'
+    name = b'org.darwin.development.shared-cache\x00'
     if len(name) > hashes - special * hs - ident:
         raise ValueError('development signing identifier too long')
-    cd[ident:hashes - special * hs] = name.ljust(hashes - special * hs - ident, b'\0')
+    cd[ident:hashes - special * hs] = name.ljust(hashes - special * hs - ident, b'\x00')
     cd[hashes:] = sha256_pages_mt(modified, limit, page_size, workers=workers)
     sig[at:at + cdlen] = cd
     return bytes(sig), hashlib.sha256(cd).digest()[:20]
@@ -90,7 +90,7 @@ def compress_image_gzip_mt(image_bytes: bytes, workers: int = CPU_COUNT) -> byte
     """Compress UEFI+kernel Image using all cores via pigz -9 -n, matching repack_boot_v0 header contract."""
     workers = max(1, int(workers))
     proc = subprocess.run(
-        ['/usr/bin/pigz', '-9', '-n', '-c', '-p', str(workers)],
+        ['pigz', '-9', '-n', '-c', '-p', str(workers)],
         input=image_bytes,
         capture_output=True,
         check=True,

@@ -1,43 +1,295 @@
 {
-  "schema_version": 2,
-  "target_device": "Sony Xperia XZ Premium (SO-04J / MSM8998)",
+  "schema_version": 3,
+  "target_device": "Sony Xperia XZ Premium (SO-04J / G8141 / MSM8998)",
   "target_os": "iOS 18.7.10 (22H374) / Darwin 24.6.0",
-  "milestone": "ro165",
+  "milestone": "ro176u",
   "upstreams": {
     "apple_xnu": {
-      "url": "https://github.com/apple-oss-distributions/xnu",
+      "url": "https://github.com/apple-oss-distributions/xnu.git",
+      "archive_url": "https://codeload.github.com/apple-oss-distributions/xnu/tar.gz/refs/tags/xnu-11417.140.69",
+      "archive": "xnu-11417.140.69.tar.gz",
       "tag": "xnu-11417.140.69",
-      "full_source_included": false
+      "sha256": "6ec42735d647976a429331cdc73a35e8f3889b56c251397c05989a59063dc251",
+      "license": "APSL-2.0",
+      "full_source_included": false,
+      "patches": "kernel/patches/series"
     },
-    "ios_sdk": {
-      "name": "iPhoneOS18.6.sdk",
-      "sdk_included": false
-    },
-    "msm8998_ios18_base": {
-      "project": "MI6 iOS (sagit / SDM835)",
+    "ios_sagit": {
+      "url": "https://github.com/MC-XiaoXiao/ios_sagit.git",
+      "commit": "898998cf1b74ea103e0c16d6dc0016822d8d644b",
       "m0_tree_count": 734,
-      "m0_tree_sha256": "d654dbf8207e60310c7aca6be505d4f2977dfbd2bee0f6dbeb1f06887fd5fefd"
+      "m0_tree_sha256": "d654dbf8207e60310c7aca6be505d4f2977dfbd2bee0f6dbeb1f06887fd5fefd",
+      "driver_patches": "drivers/patches/series",
+      "toolchain_patch": "toolchain/patches/ios_sagit-toolchain.patch"
+    },
+    "xnu_kernel_sdm835": {
+      "url": "https://github.com/MC-XiaoXiao/xnu_kernel_sdm835.git",
+      "commit": "0bc4710381f99dd32e139b71b4ea0ab994702e48",
+      "role": "Historical SDM835 XNU patch stack reference inside ios_sagit",
+      "license": "APSL-2.0"
+    },
+    "kernelcache_patcher": {
+      "url": "https://github.com/MC-XiaoXiao/kernelcache_patcher.git",
+      "commit": "326c9448f83e3587c85dd2defd2c67a9fbbdd6a0",
+      "role": "Kernelcache/kext linker & patcher inside ios_sagit"
     },
     "unixnu": {
-      "url": "https://github.com/UniXNU/UniXNU",
-      "commit": "0fc0fc1f9ddd0fbd4787738afef38667df5e0a95"
-    },
-    "edk2": {
-      "url": "https://github.com/tianocore/edk2",
-      "obtained_separately": true
+      "url": "https://github.com/UniXNU/UniXNU.git",
+      "commit": "0fc0fc1f9ddd0fbd4787738afef38667df5e0a95",
+      "license": "BSD-2-Clause-Patent"
     },
     "hackios_kernel": {
       "url": "https://github.com/oosexgang/hackios-xnu-kernel.git",
-      "commit": "d82c64a3a31cd27a0a0afbf6e213e467e44b1b4c"
+      "commit": "d82c64a3a31cd27a0a0afbf6e213e467e44b1b4c",
+      "license": "APSL-2.0 / MIT"
     },
     "hackios_userland": {
       "url": "https://github.com/oosexgang/hackios-xnu-userland.git",
-      "commit": "a79ff0772a3454fd1ef127e181e5b3bce6c9ce18"
+      "commit": "a79ff0772a3454fd1ef127e181e5b3bce6c9ce18",
+      "license": "MIT"
+    },
+    "edk2_msm8998": {
+      "url": "https://github.com/edk2-porting/edk2-msm8998.git",
+      "commit": "ace27110b9b9b6c591387d50cf748ec646402b4a",
+      "archive_sha256": "154704b812c60d86fc0f7c74c1dc016e6a89c958b375c4a7ae1d63c19c11e29d",
+      "license": "BSD-2-Clause-Patent / GPL-2.0"
+    },
+    "edk2": {
+      "url": "https://github.com/tianocore/edk2.git",
+      "commit": "e7aac7fc137e247edad22f7ee53b9a1fba227397",
+      "archive_sha256": "76b3a5f5875c6c8461dcef42376c1c5c87e584d531958be2d2b98eca3e6dd8b6",
+      "license": "BSD-2-Clause-Patent"
+    },
+    "edk2_msm8998_submodules": {
+      "berkeley_softfloat_3": {
+        "path": "Common/edk2/ArmPkg/Library/ArmSoftFloatLib/berkeley-softfloat-3",
+        "url": "https://github.com/ucb-bar/berkeley-softfloat-3.git",
+        "commit": "b64af41c3276f97f0e181920400ee056b9c88037"
+      },
+      "brotli": {
+        "path": "Common/edk2/MdeModulePkg/Library/BrotliCustomDecompressLib/brotli",
+        "url": "https://github.com/google/brotli.git",
+        "commit": "f4153a09f87cbb9c826d8fc12c74642bb2d879ea",
+        "archive_sha256": "6d6cacce05086b7debe75127415ff9c3661849f564fe2f5f3b0383d48aa4ed77",
+        "license": "MIT"
+      },
+      "openssl": {
+        "path": "Common/edk2/CryptoPkg/Library/OpensslLib/openssl",
+        "url": "https://github.com/openssl/openssl.git",
+        "commit": "129058165d195e43a0ad10111b0c2e29bdf65980"
+      },
+      "oniguruma": {
+        "path": "Common/edk2/MdeModulePkg/Universal/RegularExpressionDxe/oniguruma",
+        "url": "https://github.com/kkos/oniguruma.git",
+        "commit": "abfc8ff81df4067f309032467785e06975678f0d"
+      },
+      "jansson": {
+        "path": "Common/edk2/RedfishPkg/Library/JsonLib/jansson",
+        "url": "https://github.com/akheron/jansson.git",
+        "commit": "e9ebfa7e77a6bee77df44e096b100e7131044059"
+      },
+      "edk2_cmocka": {
+        "path": "Common/edk2/UnitTestFrameworkPkg/Library/CmockaLib/cmocka",
+        "url": "https://github.com/tianocore/edk2-cmocka.git",
+        "commit": "1cc9cde3448cdd2e000886a26acf1caac2db7cf1"
+      },
+      "googletest": {
+        "path": "Common/edk2/UnitTestFrameworkPkg/Library/GoogleTestLib/googletest",
+        "url": "https://github.com/google/googletest.git",
+        "commit": "86add13493e5c881d7e4ba77fb91c1f57752b3a4"
+      },
+      "edk2_platforms": {
+        "path": "Common/edk2-platforms",
+        "url": "https://github.com/tianocore/edk2-platforms.git",
+        "commit": "35a84b1838baacf0d470e76fb68a6ade30413450"
+      },
+      "opensbi": {
+        "path": "Common/edk2-platforms/Silicon/RISC-V/ProcessorPkg/Library/RiscVOpensbiLib/opensbi",
+        "url": "https://github.com/riscv/opensbi.git",
+        "commit": "a731c7e36988c3308e1978ecde491f2f6182d490"
+      },
+      "simple_init": {
+        "path": "GPLDrivers/Library/simple-init",
+        "url": "https://github.com/BigfootACA/simple-init.git",
+        "commit": "29e062805776db5ab7a61d07ef040d43aed71161"
+      },
+      "freetype": {
+        "path": "GPLDrivers/Library/simple-init/libs/freetype",
+        "url": "https://github.com/freetype/freetype.git",
+        "commit": "6a2b3e4007e794bfc6c91030d0ed987f925164a8"
+      }
+    },
+    "mesa": {
+      "url": "https://gitlab.freedesktop.org/mesa/mesa.git",
+      "tag": "mesa-24.3.4",
+      "commit": "769e51468b49b2a42f0a0eaf71cf9eed5ff4e5de",
+      "license": "MIT",
+      "patches": [
+        "toolchain/patches/mesa-24.3.4-glibc-const.patch"
+      ]
+    },
+    "apfsprogs": {
+      "url": "https://github.com/linux-apfs/apfsprogs.git",
+      "commit": "3721463ba7f539e532907bc1d10ed5b9a97d0449",
+      "license": "GPL-2.0"
+    },
+    "go_apfs_v2": {
+      "upstream_url": "https://github.com/deploymenttheory/go-apfs-v2.git",
+      "upstream_status": "HTTP 404 upstream unavailable",
+      "version": "v0.18.0",
+      "commit": "f9b546ab72f388f26c2fcfd86d0a952f387fdbef",
+      "license": "MIT",
+      "vendored_in_repo": true,
+      "vendored_path": "third_party/go-apfs-v2",
+      "includes_local_apfs_write_patches": [
+        "go-apfs-raw-data.patch",
+        "go-apfs-layout-plan.patch",
+        "go-apfs-drec-order.patch",
+        "go-apfs-cow-update.patch",
+        "go-apfs-native-accounting.patch",
+        "go-apfs-writable-checkpoints.patch"
+      ]
+    },
+    "linux_simple_mass_storage": {
+      "url": "https://github.com/BigfootACA/linux-simple-mass-storage.git",
+      "commit": "d8a7102b31211b675c1997161f11b56eb7b5a84f",
+      "license": "LGPL-3.0-or-later"
+    },
+    "linux_kernel_mass_storage": {
+      "url": "https://codeload.github.com/torvalds/linux/tar.gz/820b689b4a7a6ca1b4fdabf26a17196a2e379a97",
+      "commit": "820b689b4a7a6ca1b4fdabf26a17196a2e379a97",
+      "archive": "linux-820b689b4a7a6ca1b4fdabf26a17196a2e379a97.tar.gz",
+      "sha256": "53d78f066f10d19266362a52c6f0b2e9e4535bb7067c5b18bf6bff2e4d9b4dfb",
+      "license": "GPL-2.0-only"
+    },
+    "musl": {
+      "url": "https://git.musl-libc.org/cgit/musl/snapshot/musl-7a43f6fea9081bdd53d8a11cef9e9fab0348c53d.tar.gz",
+      "commit": "7a43f6fea9081bdd53d8a11cef9e9fab0348c53d",
+      "archive": "musl-7a43f6fea9081bdd53d8a11cef9e9fab0348c53d.tar.gz",
+      "sha256": "3de7ae1c700d0c88cec7abe2a721d00a8fd1c0d34b54afbe98cfb51b6297971f",
+      "license": "MIT"
+    }
+  },
+  "build_tarballs": {
+    "cctools_port": {
+      "ref": "904de2a71d4da6a9b30d2efaf912a10ddc7d9ddb",
+      "url": "https://codeload.github.com/tpoechtrager/cctools-port/tar.gz/904de2a71d4da6a9b30d2efaf912a10ddc7d9ddb",
+      "archive": "cctools-port-904de2a71d4da6a9b30d2efaf912a10ddc7d9ddb.tar.gz",
+      "sha256": "6809ba18b6b4f4646b17b1baba48f9a0cb94425cc334272918ba944fd7399b32"
+    },
+    "host_dispatch": {
+      "ref": "323b9b4e0ca05d6c56a0c2f2d7d8d47363e612b7",
+      "url": "https://codeload.github.com/tpoechtrager/apple-libdispatch/tar.gz/323b9b4e0ca05d6c56a0c2f2d7d8d47363e612b7",
+      "archive": "host-dispatch-323b9b4e0ca05d6c56a0c2f2d7d8d47363e612b7.tar.gz",
+      "sha256": "ac65cff5ed89903d02e2722162373ecac3b782846ab133dcc2306bf6c6872482"
+    },
+    "tcsh": {
+      "ref": "f773aba56aa128a38712987b1b8bdbc393d1e4d0",
+      "url": "https://codeload.github.com/tcsh-org/tcsh/tar.gz/f773aba56aa128a38712987b1b8bdbc393d1e4d0",
+      "archive": "tcsh-f773aba56aa128a38712987b1b8bdbc393d1e4d0.tar.gz",
+      "sha256": "f3ad6d66f2c3b6393fd2298fb0379c64edfcc0954fe02059b61a698f18317416"
+    },
+    "unifdef": {
+      "ref": "da688503bef95b40c5edcba1a467b27991f0fb97",
+      "url": "https://codeload.github.com/fanf2/unifdef/tar.gz/da688503bef95b40c5edcba1a467b27991f0fb97",
+      "archive": "unifdef-da688503bef95b40c5edcba1a467b27991f0fb97.tar.gz",
+      "sha256": "1acca580e31cb79109e43e267353009d66f3c24e670325adaa02fd6410dc0fd6"
+    },
+    "bootstrap_cmds": {
+      "ref": "refs/tags/bootstrap_cmds-138",
+      "url": "https://codeload.github.com/apple-oss-distributions/bootstrap_cmds/tar.gz/refs/tags/bootstrap_cmds-138",
+      "archive": "bootstrap_cmds-138.tar.gz",
+      "sha256": "7f86f67c13be04504679170e923c6079e706d57b295f10db752f2f8245f7df8c"
+    },
+    "libdispatch": {
+      "ref": "refs/tags/libdispatch-1521.140.2",
+      "url": "https://codeload.github.com/apple-oss-distributions/libdispatch/tar.gz/refs/tags/libdispatch-1521.140.2",
+      "archive": "libdispatch-1521.140.2.tar.gz",
+      "sha256": "d48114d3fbde8bc827ae6df0b70fa5c448b18ddb910aaa7cdb8b17b660eec9bc"
+    },
+    "libplatform": {
+      "ref": "refs/tags/libplatform-349.140.6",
+      "url": "https://codeload.github.com/apple-oss-distributions/libplatform/tar.gz/refs/tags/libplatform-349.140.6",
+      "archive": "libplatform-349.140.6.tar.gz",
+      "sha256": "ef9951f4e9d3c6ccc92dcef900206f1b1777a96eb7b1f2c46bed9c08455b6bc9"
+    },
+    "AvailabilityVersions": {
+      "ref": "refs/tags/AvailabilityVersions-151",
+      "url": "https://codeload.github.com/apple-oss-distributions/AvailabilityVersions/tar.gz/refs/tags/AvailabilityVersions-151",
+      "archive": "AvailabilityVersions-151.tar.gz",
+      "sha256": "14208b9d8424b9206ee1f745f16d87c8be8920105d3c7862a470b79b83abf3e6"
+    },
+    "compiler_rt": {
+      "ref": "69445f095c22aac2388f939bedebf224a6efcdaf",
+      "url": "https://codeload.github.com/llvm-mirror/compiler-rt/tar.gz/69445f095c22aac2388f939bedebf224a6efcdaf",
+      "archive": "compiler-rt-69445f095c22aac2388f939bedebf224a6efcdaf.tar.gz",
+      "sha256": "c09c6522bb3d998c3eab09eae8cbf1bc17c99f1b1fc4173ffd436a22b9c575f7"
+    },
+    "ipsw": {
+      "version": "3.1.710",
+      "url": "https://github.com/blacktop/ipsw/releases/download/v3.1.710/ipsw_3.1.710_linux_x86_64.tar.gz",
+      "archive": "ipsw_3.1.710_linux_x86_64.tar.gz",
+      "sha256": "79e0bd1cfcf4eb5786cad5ea4ffbc3a37489c32af55bf54f0d183c8a6ddc2dc4",
+      "binary_sha256": "0664017d3fc7b41fedd65c3fe75b2eaf61175eacca0f22614064c9ea5555afe9",
+      "license": "MIT"
+    },
+    "go": {
+      "version": "1.27.2",
+      "url": "https://go.dev/dl/go1.27.2.linux-amd64.tar.gz",
+      "archive": "go1.27.2.linux-amd64.tar.gz",
+      "sha256": "ecbadb99091a3f46e31f5f934b068b1864eafa7995211b39eaddf76996045fe5"
     }
   },
   "toolchain": {
-    "clang": "18.1.8 (LLVM 18)",
     "host_os": "Linux x86_64",
+    "clang": "18.1.8 (LLVM 18)",
+    "llvm_mesa_jit": "LLVM 23 (libLLVM-23)",
+    "aarch64_uefi_compiler": "aarch64-linux-gnu-gcc 9 + clang --target=aarch64-none-elf",
+    "go": "1.27.2",
+    "apfsck": "apfsprogs (linux-apfs)",
+    "host_tools": ["python3", "git", "meson", "ninja", "cmake", "make", "pigz", "zstd", "7z", "qemu-system-aarch64", "adb", "fastboot"],
     "apple_binaries_included": false
+  },
+  "user_supplied_proprietary": {
+    "ios_sdk": {
+      "name": "iPhoneOS18.6.sdk",
+      "source": "Apple Xcode SDK or https://github.com/xybp888/iOS-SDKs/releases/download/iOS18.6-SDKs/iPhoneOS18.6.sdk.zip",
+      "archive": "iPhoneOS18.6.sdk.zip",
+      "sha256": "e654ecf1c841a908a09b39f663249bdcc05468b4d10f998e0d29800a5337a9b7",
+      "included": false
+    },
+    "systemos_ipsw_dmg": {
+      "name": "094-33089-038.dmg",
+      "target_build": "iOS 18.7.10 (22H374) Cryptex SystemOS",
+      "sha256": "617c55c3c1b27944a976ae1be22a88068a1e62a157610ddc13d8c8a849e16192",
+      "included": false
+    },
+    "stock_boot_img": {
+      "name": "boot.img",
+      "source": "Stock Sony Xperia XZ Premium (SO-04J) Android boot partition",
+      "sha256": "4cd49393897e42ffdc488b17f85aebadfe2e24282fe23e01bb06efdce0e16ca8",
+      "included": false
+    },
+    "gpu_zap_bin": {
+      "name": "gpu-zap.bin",
+      "bytes": 18404,
+      "sha256": "4fad820d29d4ea81c06a31c0e944237e493436854632a8c3af71fc1a89005ea0",
+      "source": "Stock device /vendor/firmware/a540_zap.* ELF image",
+      "included": false
+    },
+    "gpu_firmware_bin": {
+      "name": "gpu-firmware.bin",
+      "bytes": 48312,
+      "sha256": "dc2fc3d00aef4f29d579d54dba72e0cec2be88db308c138c968f37b7a74b6b2a",
+      "source": "Stock device Adreno 540/530 PFP/PM4 firmware image",
+      "included": false
+    },
+    "device_specific_generated_headers": [
+      "uefi/SonyProbe/SonyFiles.h (template: SonyFiles.h.example)",
+      "uefi/SonyProbe/SonyFixture.h (template: SonyFixture.h.example)",
+      "uefi/SonyProbe/SonyBootLogoPixels.h (template: SonyBootLogoPixels.h.example)",
+      "uefi/SonyProbe/SonyPasWatchdogRun.h (template: SonyPasWatchdogRun.h.example)",
+      "kernel/sony/bsd/dev/M2Expected.h (template: M2Expected.h.example)"
+    ]
   }
 }
