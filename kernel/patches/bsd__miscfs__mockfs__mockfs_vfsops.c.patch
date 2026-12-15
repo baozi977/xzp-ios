@@ -1,0 +1,24 @@
+diff --git a/bsd/miscfs/mockfs/mockfs_vfsops.c b/bsd/miscfs/mockfs/mockfs_vfsops.c
+--- a/bsd/miscfs/mockfs/mockfs_vfsops.c
++++ b/bsd/miscfs/mockfs/mockfs_vfsops.c
+@@ -34,6 +34,7 @@
+ #include <miscfs/mockfs/mockfs_vnops.h>
+ #include <miscfs/specfs/specdev.h>
+ #include <sys/disk.h>
++#include <pexpert/pexpert.h>
+ #include <sys/errno.h>
+ #include <sys/malloc.h>
+ #include <sys/mount_internal.h>
+@@ -70,6 +71,12 @@
+ 	mockfs_fsnode_t file_fsnode = NULL;
+ 	mockfs_mount_t mockfs_mount_data = NULL;
+ 	dk_memdev_info_t memdev_info;
++#if (DEVELOPMENT || DEBUG) && defined(ARM64_BOARD_CONFIG_SDM835)
++	/* XZPIOS_M2_SKIP_MOCKFS: keep the md0 diagnostic boot unchanged. */
++	{ int publish=0; PE_parse_boot_argn("sony_ufs_publish", &publish, sizeof(publish));
++	  if (publish==1) { printf("M2B4_MOCKFS_DECLINED image_mode=1\n"); return ENODEV; } }
++#endif
++
+ 
+ 	/*
+ 	 * TODO: Validate that the device at least LOOKS like a mach-o (has a sane header); this would prevent us

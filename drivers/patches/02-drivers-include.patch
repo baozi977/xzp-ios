@@ -1,0 +1,486 @@
+diff --git a/drivers/include/CPUPerformancePolicy.h b/drivers/include/CPUPerformancePolicy.h
+--- a/drivers/include/CPUPerformancePolicy.h
++++ b/drivers/include/CPUPerformancePolicy.h
+@@ -22,9 +22,9 @@
+ inline uint32_t floor(uint32_t qos) {
+     switch (qos) {
+     case Realtime: return 1000;
+-    case AboveUI: return 900;
+-    case UI: return 800;
+-    case UserInitiated: return 650;
++    case AboveUI: return 1000;
++    case UI: return 950;
++    case UserInitiated: return 850;
+     default: return 0;
+     }
+ }
+@@ -219,8 +219,9 @@
+         // cluster. Background/utility still reach the top under sustained load.
+         c.smoothed=(3*c.smoothed+raw)/4;
+         uint32_t demand=raw>c.smoothed ? raw : c.smoothed;
+-        uint32_t fraction=demand>=750 ? 1000 : (demand*1000+749)/750;
++        uint32_t fraction=demand>=650 ? 1000 : (demand*1000+649)/650;
+         if (fraction<w.qos) fraction=w.qos;
++        if (c.count>1 && fraction<450) fraction=450;
+         uint64_t target=(uint64_t(max)*fraction+999)/1000;
+         uint32_t selected=0;
+         for (unsigned i=0;i<c.count;++i) if (c.states[i]<=ceiling) {
+diff --git a/drivers/include/GPUMappingBounds.h b/drivers/include/GPUMappingBounds.h
+--- a/drivers/include/GPUMappingBounds.h
++++ b/drivers/include/GPUMappingBounds.h
+@@ -9,10 +9,10 @@
+ // stack or an in-flight GPU descriptor. Overflow retains the prior whole-root
+ // mapping for affected resources; it never rejects otherwise valid work.
+ template<unsigned Capacity> struct Ranges {
+-    uint64_t knownMask=0,overflowMask=0;
++    uint64_t knownMask=0,overflowMask=0,fullMask=0;
+     unsigned count=0;
+     PageSpan spans[Capacity]{};
+-    template<class Buffer> bool recordAddress(Buffer *const *buffers,unsigned bufferCount,uint64_t address,uint64_t bytes) {
++    template<class Buffer> bool recordAddress(Buffer *const *buffers,unsigned bufferCount,uint64_t address,uint64_t bytes,bool fullRoot=false) {
+         if(!buffers || !bytes || bufferCount>64 || bytes>UINT64_MAX-address)return false;
+         uint64_t matched=0;
+         for(unsigned i=0;i<bufferCount;++i) {
+@@ -21,6 +21,7 @@
+         }
+         if(!matched || address+bytes>UINT64_MAX-4095)return false;
+         knownMask|=matched;
++        if(fullRoot)fullMask|=matched;
+         PageSpan next{address&~uint64_t(4095),(address+bytes+4095)&~uint64_t(4095)};
+         unsigned first=0;
+         while(first<count && spans[first].end<next.first)++first;
+@@ -43,8 +44,9 @@
+     }
+     bool known(unsigned i) const {return i<64 && (knownMask&(uint64_t(1)<<i));}
+     bool overflow(unsigned i) const {return i<64 && (overflowMask&(uint64_t(1)<<i));}
++    bool full(unsigned i) const {return i<64 && (fullMask&(uint64_t(1)<<i));}
+     bool valid(unsigned bufferCount) const {
+-        if(bufferCount>64 || count>Capacity || (overflowMask&~knownMask))return false;
++        if(bufferCount>64 || count>Capacity || ((overflowMask|fullMask)&~knownMask))return false;
+         const uint64_t mask=bufferCount==64?UINT64_MAX:(uint64_t(1)<<bufferCount)-1;
+         if(knownMask&~mask)return false;
+         for(unsigned i=0;i<count;++i)
+@@ -71,7 +73,9 @@
+     bool fallback=false,overflow=false;
+ };
+ // Callers validate the complete immutable plan once before selecting roots.
+-// ANY unknown/overflowed view of a shared root preserves its old full mapping.
++// Unknown, overflowed or explicitly full views preserve the whole shared root.
++// A5xx texture/cache accesses can include padded rows beyond logical texels.
++// Keep logical authorization separate from the retained backing's PTE coverage.
+ template<unsigned Capacity,class Buffer> bool selectRoot(const Ranges<Capacity> *plan,Buffer *const *buffers,
+     unsigned count,unsigned index,RootSelection &out) {
+     out={};if(!buffers || count>64 || index>=count || !buffers[index])return false;
+@@ -81,7 +85,7 @@
+         if(!buffers[i])return false;
+         if(buffers[i]->backing()!=root)continue;
+         if(!validView(out.address,out.bytes,buffers[i]->address,buffers[i]->length))return false;
+-        if(plan){out.fallback|=!plan->known(i);out.overflow|=plan->overflow(i);}
++        if(plan){out.fallback|=!plan->known(i) || plan->full(i);out.overflow|=plan->overflow(i);}
+     }
+     out.fallback|=out.overflow;return true;
+ }
+@@ -97,6 +101,25 @@
+     }
+     return found;
+ }
++// CPU cache maintenance only: ignores fullRoot (which SMMU PTE mapping retains
++// for A5xx texture padded-row prefetch) and skips non-GPU-accessed views.
++template<unsigned Capacity,class Buffer> bool selectRootForCacheSync(const Ranges<Capacity> *plan,Buffer *const *buffers,
++    unsigned count,unsigned index,uint64_t gpuAccessedMask,RootSelection &out) {
++    out={};if(!buffers || count>64 || index>=count || !buffers[index])return false;
++    const auto *root=buffers[index]->backing();if(!root)return false;
++    out={root->address,root->length,!plan,false};
++    bool anyGpu=false;
++    for(unsigned i=0;i<count;++i) {
++        if(!buffers[i])return false;
++        if(buffers[i]->backing()!=root)continue;
++        if(!validView(out.address,out.bytes,buffers[i]->address,buffers[i]->length))return false;
++        if(!(gpuAccessedMask&(uint64_t(1)<<i)))continue;
++        anyGpu=true;
++        if(plan){out.fallback|=!plan->known(i);out.overflow|=plan->overflow(i);}
++    }
++    if(!anyGpu){out.bytes=0;return true;}
++    out.fallback|=out.overflow;return true;
++}
+ struct Work {
+     uint64_t jobs=0,roots=0,fullPages=0,mappedPages=0,fallbackRoots=0,overflowRoots=0;
+     void add(const Work &other) {
+diff --git a/drivers/include/GPUMemoryRanges.h b/drivers/include/GPUMemoryRanges.h
+--- a/drivers/include/GPUMemoryRanges.h
++++ b/drivers/include/GPUMemoryRanges.h
+@@ -65,6 +65,11 @@
+ }
+ inline bool sortBackingPages(BackingPage *pages,uint32_t count) {
+     if (!pages || !count || count>MaxBufferBytes/PageBytes) return false;
++    bool sorted = true;
++    for (uint32_t i = 1; i < count; ++i) {
++        if (pages[i - 1].physical > pages[i].physical) { sorted = false; break; }
++    }
++    if (!sorted) {
+     auto sift = [&](uint32_t start,uint32_t size) {
+         for (uint32_t i=start;i<size/2;) {
+             uint32_t child=i*2+1;
+@@ -77,6 +82,7 @@
+     for (uint32_t n=count;n>1;--n) {
+         auto value=pages[0];pages[0]=pages[n-1];pages[n-1]=value;sift(0,n-1);
+     }
++    }
+     for (uint32_t i=0;i<count;++i) if (!pages[i].physical ||
+         (pages[i].physical&(PageBytes-1)) || (pages[i].offset&(PageBytes-1)) ||
+         pages[i].offset>=uint64_t(count)*PageBytes || (i && pages[i-1].physical==pages[i].physical)) return false;
+diff --git a/drivers/include/GPUMetalCapabilities.h b/drivers/include/GPUMetalCapabilities.h
+--- a/drivers/include/GPUMetalCapabilities.h
++++ b/drivers/include/GPUMetalCapabilities.h
+@@ -6,7 +6,8 @@
+ constexpr uint32_t Version=1,Selector=0x1007;
+ enum : uint32_t {
+     Ready=1,AddressSpaces=2,ImmutableBlit=4,MixedBatch=8,Pipeline=16,
+-    Notifications=32,SurfaceFences=64,Diagnostics=128,ShaderCapture=256,Timing=512,GMEM=1024
++    Notifications=32,SurfaceFences=64,Diagnostics=128,ShaderCapture=256,Timing=512,GMEM=1024,
++    GMEMTileCull=2048,GMEMRMW=4096,GMEMSelective=8192
+ };
+ // One native-connection snapshot, independent of IORegistry property filtering.
+ // All versions and limits describe this connection's actual kernel backend.
+diff --git a/drivers/include/GPUNativeCompletion.h b/drivers/include/GPUNativeCompletion.h
+--- a/drivers/include/GPUNativeCompletion.h
++++ b/drivers/include/GPUNativeCompletion.h
+@@ -5,7 +5,8 @@
+ namespace GPU { namespace Native {
+ // IOKit's vendor-specific error space, code0x100. Only the pre-Family
+ // capacity check returns this value; no token/fence has been consumed.
+-constexpr uint32_t AdmissionBackpressureVersion=1,AdmissionDeferredStatus=0xe3ff8100u;
++constexpr uint32_t AdmissionBackpressureVersion=1,AdmissionDeferredStatus=0xe3ff8100u,
++    SubmissionNotifiedErrorStatus=0xe3ff8101u;
+ constexpr uint64_t FramebufferSnapshotLimit=64ULL*1024*1024,FramebufferIndirectLimit=64ULL*1024*1024,
+     IndexSnapshotLimit=16ULL*1024*1024;
+ struct AdmissionMemory {uint64_t snapshotBytes=0,indirectBytes=0,indexBytes=0;};
+@@ -51,21 +52,37 @@
+ // notifications never retire a job; only the matching FIFO end record does.
+ class CompletionWindow {
+     uint64_t ends_[MaxJobs]{};
++    bool slotDone_[MaxJobs]{};
+     uint64_t issued_=0,retired_=0;
+-    uint32_t head_=0,count_=0;
++    uint64_t recoverableFailures_=0,lastFailedToken_=0;
++    uint32_t head_=0,slotCount_=0,liveCount_=0,lastFailureStatus_=0;
+     bool failed_=false;
++    void drainDone() {
++        while(slotCount_ && slotDone_[head_]) {
++            retired_=ends_[head_];ends_[head_]=0;slotDone_[head_]=false;
++            head_=(head_+1)%MaxJobs;--slotCount_;
++        }
++    }
+ public:
+     enum class Observation { Start, Retired, Failed, Malformed };
+-    uint32_t pending() const {return count_;}
++    uint32_t pending() const {return liveCount_;}
+     uint64_t issued() const {return issued_;}
+     uint64_t retired() const {return retired_;}
++    uint64_t recoverableFailures() const {return recoverableFailures_;}
++    uint64_t lastFailedToken() const {return lastFailedToken_;}
++    uint32_t lastFailureStatus() const {return lastFailureStatus_;}
+     bool failed() const {return failed_;}
+-    bool full() const {return count_==MaxJobs;}
++    bool full() const {return slotCount_==MaxJobs;}
+     bool admit(uint64_t start,uint64_t end) {
+         if(failed_ || full() || !start || start<=issued_ || start==UINT64_MAX || end!=start+1 || end==UINT64_MAX)return false;
+-        ends_[(head_+count_)%MaxJobs]=end;++count_;issued_=end;return true;
++        const uint32_t slot=(head_+slotCount_)%MaxJobs;
++        ends_[slot]=end;slotDone_[slot]=false;++slotCount_;++liveCount_;issued_=end;return true;
++    }
++    uint32_t abort() {
++        failed_=true;auto count=liveCount_;slotCount_=liveCount_=0;
++        for(uint32_t i=0;i<MaxJobs;++i){ends_[i]=0;slotDone_[i]=false;}
++        return count;
+     }
+-    uint32_t abort() {failed_=true;auto count=count_;count_=0;return count;}
+     Observation observe(const Notification &event) {
+         auto malformed=[&](){failed_=true;return Observation::Malformed;};
+         if(failed_ || !event.token || event.reserved)return malformed();
+@@ -73,9 +90,37 @@
+         // The original Family includes the CPU admission interval in start
+         // notifications too. Classify opaque tokens from actual admission,
+         // never infer GPU completion from the presence of a timestamp.
+-        for(uint32_t i=0;i<count_;++i)if(ends_[(head_+i)%MaxJobs]-1==event.token)return Observation::Start;
+-        if(!count_ || event.token!=ends_[head_] || !event.startTime || !event.endTime || event.endTime<event.startTime)return malformed();
+-        retired_=event.token;ends_[head_]=0;head_=(head_+1)%MaxJobs;--count_;return Observation::Retired;
++        for(uint32_t i=0;i<slotCount_;++i) {
++            const uint32_t idx=(head_+i)%MaxJobs;
++            if(!slotDone_[idx] && ends_[idx]-1==event.token)return Observation::Start;
++        }
++        if(!slotCount_ || slotDone_[head_] || event.token!=ends_[head_] || !event.startTime || !event.endTime || event.endTime<event.startTime)return malformed();
++        slotDone_[head_]=true;--liveCount_;drainDone();return Observation::Retired;
++    }
++    // Recoverable queue mode: retire failed FIFO or out-of-order failed end tokens
++    // cleanly without wedging the window; success tokens remain strictly FIFO.
++    Observation observeRecoverable(const Notification &event,uint64_t &failedEndToken,uint32_t &failureStatus) {
++        failedEndToken=0;failureStatus=0;
++        auto malformed=[&](){failed_=true;return Observation::Malformed;};
++        if(failed_ || !event.token || event.reserved)return malformed();
++        for(uint32_t i=0;i<slotCount_;++i) {
++            const uint32_t idx=(head_+i)%MaxJobs;
++            if(!slotDone_[idx] && ends_[idx]-1==event.token)return Observation::Start;
++        }
++        if(!event.status) {
++            if(!slotCount_ || slotDone_[head_] || event.token!=ends_[head_] || !event.startTime || !event.endTime || event.endTime<event.startTime)return malformed();
++            slotDone_[head_]=true;--liveCount_;drainDone();return Observation::Retired;
++        }
++        for(uint32_t i=0;i<slotCount_;++i) {
++            const uint32_t idx=(head_+i)%MaxJobs;
++            if(!slotDone_[idx] && ends_[idx]==event.token) {
++                slotDone_[idx]=true;--liveCount_;drainDone();
++                failedEndToken=event.token;failureStatus=event.status;
++                ++recoverableFailures_;lastFailedToken_=event.token;lastFailureStatus_=event.status;
++                return Observation::Failed;
++            }
++        }
++        return malformed();
+     }
+ };
+ } }
+diff --git a/drivers/include/GPUNativeProtocol.h b/drivers/include/GPUNativeProtocol.h
+--- a/drivers/include/GPUNativeProtocol.h
++++ b/drivers/include/GPUNativeProtocol.h
+@@ -31,12 +31,18 @@
+     uint64_t clientAddress, clientBase, bytes, parentID;
+ };
+ // For type 0x80, +56 is the exposed address and +64 is the allocation base,
+-// not a length. The Family imports the owning task's original descriptor.
+-// Accept whole native pages only; subranges/parent allocations stay closed.
++// not a length. Allow page-aligned subranges within [base, base + baseBytes)
++// with overflow-safe bounds checks up to MaxBufferBytes.
++inline bool validClientBufferSubrange(uint64_t address,uint64_t base,uint64_t bytes,uint64_t pageBytes,uint64_t baseBytes=0) {
++    if(pageBytes<PageBytes || (pageBytes&(pageBytes-1)) || !base || address<base || !bytes || bytes>MaxBufferBytes)return false;
++    if((address&(pageBytes-1)) || (base&(pageBytes-1)) || (bytes&(pageBytes-1)))return false;
++    if(bytes>UINT64_MAX-address)return false;
++    const uint64_t offset=address-base;
++    if(baseBytes && (offset>baseBytes || bytes>baseBytes-offset))return false;
++    return true;
++}
+ inline bool validClientBuffer(uint64_t address,uint64_t bytes,uint64_t pageBytes) {
+-    return pageBytes>=PageBytes && !(pageBytes&(pageBytes-1)) && address && bytes &&
+-        bytes<=MaxBufferBytes && !(address&(pageBytes-1)) && !(bytes&(pageBytes-1)) &&
+-        bytes<=UINT64_MAX-address;
++    return validClientBufferSubrange(address,address,bytes,pageBytes);
+ }
+ // IOSurface uses the Family's existing +56/+60 fields. No task address is
+ // accepted for this resource type; the Family resolves the ID in its task.
+diff --git a/drivers/include/GPURenderPass.h b/drivers/include/GPURenderPass.h
+--- a/drivers/include/GPURenderPass.h
++++ b/drivers/include/GPURenderPass.h
+@@ -15,11 +15,11 @@
+ struct Description {
+     uint64_t registry=0;
+     uint32_t version=Version,width=0,height=0,colorMask=0;
+-    uint32_t reserved[2]{};
++    uint32_t paddingOwnedMask=0,reserved=0;
+     Attachment colors[QGPU_COLOR_TARGET_COUNT]{};
+ };
+ inline bool valid(const Description &p) {
+-    if(!p.registry || p.version!=Version || p.reserved[0] || p.reserved[1] || !p.width || !p.height ||
++    if(!p.registry || p.version!=Version || p.reserved || (p.paddingOwnedMask&~p.colorMask) || !p.width || !p.height ||
+         p.width>MaxTextureDimension || p.height>MaxTextureDimension ||
+         !p.colorMask || p.colorMask>255)return false;
+     for(unsigned i=0;i<QGPU_COLOR_TARGET_COUNT;++i) {
+@@ -39,6 +39,7 @@
+         // A transient attachment needs no system-memory load or store.
+         if((a.load==Load || a.store==Store) &&
+             ((t.height&31) || t.pitch%(64*Shader::formatBytes(t.format))))return false;
++        if((p.paddingOwnedMask&(1u<<i)) && (t.offset || t.pitch<((p.width+31u)&~31u)*Shader::formatBytes(t.format)))return false;
+         if(a.load!=Clear && (a.clear[0] || a.clear[1] || a.clear[2] || a.clear[3]))return false;
+     }
+     return true;
+@@ -90,14 +91,14 @@
+ // A whole readonly draw fits one child; adjacent draws may share it.
+ inline uint64_t rootWords(const Description &pass,const TileLayout &tile,uint32_t draws) {
+     uint64_t perTile=264+4ull*draws;
+-    unsigned stores=0;
++    unsigned edgeStores=0;
+     for(unsigned i=0;i<QGPU_COLOR_TARGET_COUNT;++i)if(pass.colorMask&(1u<<i)) {
+         const auto &a=pass.colors[i];
+         perTile+=a.load==Load?14:a.load==Clear?15:0;
+-        if(a.store==Store){perTile+=14;++stores;}
++        if(a.store==Store){perTile+=14;if((pass.width&31u) && !(pass.paddingOwnedMask&(1u<<i)))++edgeStores;}
+     }
+     return 64+uint64_t(tile.columns)*tile.rows*perTile+
+-        ((pass.width&31)?uint64_t(tile.rows)*stores*160:0);
++        uint64_t(tile.rows)*edgeStores*160;
+ }
+ // Four always-on timestamps per tile, outside ordinary operation cells and
+ // the 64-byte tile origin at 2048. Larger passes simply omit this diagnostic.
+@@ -108,15 +109,19 @@
+ }
+ inline uint32_t scratchBytes(const Description &pass,const TileLayout &tile) {
+     uint32_t edge=0;
+-    if(pass.width&31)for(unsigned i=0;i<QGPU_COLOR_TARGET_COUNT;++i)
+-        if((pass.colorMask&(1u<<i)) && pass.colors[i].store==Store && tile.pitches[i]*tile.height>edge)
++    if(pass.width&31u)for(unsigned i=0;i<QGPU_COLOR_TARGET_COUNT;++i)
++        if((pass.colorMask&(1u<<i)) && pass.colors[i].store==Store && !(pass.paddingOwnedMask&(1u<<i)) && tile.pitches[i]*tile.height>edge)
+             edge=tile.pitches[i]*tile.height;
+     return PageBytes+edge;
+ }
+-inline bool programsEligible(const Shader::Program &vs,const Shader::Program &fs) {
+-    return !vs.writeMask && !fs.writeMask && !vs.imageWriteMask && !fs.imageWriteMask &&
+-        !(fs.framebufferMask&fs.colorMask) &&
+-        (!fs.framebufferMask || (fs.flags&QGPU_FRAMEBUFFER_TILE_ORIGIN));
++inline bool programsEligible(const Shader::Program &vs,const Shader::Program &fs,bool allowRMW=false) {
++    if(vs.writeMask || fs.writeMask || vs.imageWriteMask || fs.imageWriteMask)return false;
++    if(fs.framebufferMask && !(fs.flags&QGPU_FRAMEBUFFER_TILE_ORIGIN))return false;
++    if(fs.framebufferMask&fs.colorMask) {
++        if(!allowRMW)return false;
++        return fs.framebufferMask==1u && fs.colorMask==1u && !(fs.sampleFlags&QGPU_SAMPLE_MSAA);
++    }
++    return true;
+ }
+ static_assert(sizeof(Attachment)==72 && sizeof(Description)==608,"native render pass metadata ABI");
+ } }
+diff --git a/drivers/include/GPUShaderProtocol.h b/drivers/include/GPUShaderProtocol.h
+--- a/drivers/include/GPUShaderProtocol.h
++++ b/drivers/include/GPUShaderProtocol.h
+@@ -613,6 +613,9 @@
+     out.outputs[out.count++]={vs.position,15,out.stride};out.stride+=4;
+     return true;
+ }
++struct TextureLayoutSummary {
++    uint32_t levels=0,bytes=0,accessBytes=0,layerStride=0;
++};
+ struct TextureLayout {
+     uint32_t levels=0,bytes=0,accessBytes=0,layerStride=0;
+     struct Level {uint32_t offset,width,height,pitch,bytes;} level[MaxMipLevels]={};
+@@ -624,7 +627,7 @@
+ // minify the *aligned base pitch*, reserve 32 rows in the last mip, and
+ // page-align the complete layer. No user-supplied per-level address table.
+ // Copyright (c) 2018 Rob Clark; Copyright (c) 2018-2019 Google, Inc. (MIT).
+-inline bool linearTextureLayout(const Texture &t,TextureLayout &out,bool allocate=true) {
++inline bool linearTextureLayoutImpl(const Texture &t,TextureLayoutSummary &out,TextureLayout::Level *levelsOut,bool allocate=true) {
+     out={};uint32_t levels=t.mipLevels?t.mipLevels:1;
+     const bool plane=t.format==Depth32 || t.format==Stencil8;
+     const uint32_t cpp=formatBytes(t.format),alignment=64u*cpp;
+@@ -648,7 +651,8 @@
+         if (access>MaxBufferBytes || bytes>MaxBufferBytes-access ||
+             (allocate && (size>MaxBufferBytes || bytes>MaxBufferBytes-size))) return false;
+         out.accessBytes=uint32_t(bytes+access);
+-        out.level[i]={uint32_t(bytes),width,height,pitch,uint32_t(size)};bytes+=size;
++        if (levelsOut) levelsOut[i]={uint32_t(bytes),width,height,pitch,uint32_t(size)};
++        bytes+=size;
+     }
+     if (levels>1) bytes=(bytes+4095)&~uint64_t(4095);
+     uint64_t stride=t.layerStride?t.layerStride:(bytes+4095)&~uint64_t(4095);
+@@ -663,20 +667,36 @@
+     if (bytes>UINT32_MAX || (allocate && bytes>MaxBufferBytes)) return false;
+     out.levels=levels;out.bytes=uint32_t(bytes);out.layerStride=uint32_t(stride);return true;
+ }
++inline bool linearTextureLayout(const Texture &t,TextureLayout &out,bool allocate=true) {
++    out={};TextureLayoutSummary s{};
++    if(!linearTextureLayoutImpl(t,s,out.level,allocate)){out={};return false;}
++    out.levels=s.levels;out.bytes=s.bytes;out.accessBytes=s.accessBytes;out.layerStride=s.layerStride;
++    return true;
++}
+ inline bool textureLayout(const Texture &t,TextureLayout &out,bool allocate=true) {
+     if(!colorFormat(t.format)){out={};return false;}return linearTextureLayout(t,out,allocate);
+ }
++inline bool textureLayoutSummary(const Texture &t,TextureLayoutSummary &out,bool allocate=true) {
++    if(!colorFormat(t.format)){out={};return false;}return linearTextureLayoutImpl(t,out,nullptr,allocate);
++}
+ inline bool planeLayout(const Texture &t,uint32_t format,TextureLayout &out,bool allocate=true) {
+     if((format!=Depth32 && format!=Stencil8) || t.format!=format){out={};return false;}
+     return linearTextureLayout(t,out,allocate);
+ }
++inline bool planeLayoutSummary(const Texture &t,uint32_t format,TextureLayoutSummary &out,bool allocate=true) {
++    if((format!=Depth32 && format!=Stencil8) || t.format!=format){out={};return false;}
++    return linearTextureLayoutImpl(t,out,nullptr,allocate);
++}
+ inline bool textureStorageLayout(const Texture &t,TextureLayout &out,bool allocate=true) {
+     return linearTextureLayout(t,out,allocate);
+ }
++inline bool textureStorageSummary(const Texture &t,TextureLayoutSummary &out,bool allocate=true) {
++    return linearTextureLayoutImpl(t,out,nullptr,allocate);
++}
+ inline bool textureSize(const Texture &t,uint64_t &bytes) {
+     // Padding belongs to the owning allocation. A 2D view can end before
+     // the parent's padded last mip; shaders cannot address that padding.
+-    TextureLayout layout;bytes=0;if (!textureLayout(t,layout,false)) return false;bytes=layout.accessBytes;return true;
++    TextureLayoutSummary layout;bytes=0;if (!textureLayoutSummary(t,layout,false)) return false;bytes=layout.accessBytes;return true;
+ }
+ inline bool textureLevel(const Texture &t,uint32_t level,Texture &out) {
+     TextureLayout layout;out={};if (!textureStorageLayout(t,layout,false) || level>=layout.levels) return false;
+@@ -684,8 +704,8 @@
+     out={t.resource,t.offset+l.offset,l.width,l.height,l.pitch,t.format,0,t.swizzle,t.layers,(t.layers || t.cube)?layout.layerStride:0,t.cube,t.samples};return true;
+ }
+ inline bool textureSlice(const Texture &t,uint32_t slice,Texture &out) {
+-    TextureLayout layout;out={};
+-    if (!textureStorageLayout(t,layout,false) || slice>=textureSlices(t)) return false;
++    TextureLayoutSummary layout;out={};
++    if (!textureStorageSummary(t,layout,false) || slice>=textureSlices(t)) return false;
+     uint64_t offset=uint64_t(t.offset)+uint64_t(slice)*layout.layerStride;
+     if (offset>UINT32_MAX) return false;
+     out=t;out.offset=uint32_t(offset);out.layers=out.layerStride=out.cube=0;return true;
+@@ -720,7 +740,7 @@
+         (unsignedIntegerFormat(t.format) && (p.stage!=Compute || t.samples ||
+             !(p.imageMask&(1u<<slot)) || (p.sampleMask&(1u<<slot)))))return false;
+     if(bool(p.depthTextureMask&(1u<<slot))!=(t.format==Depth32))return false;
+-    if(t.format==Depth32){TextureLayout layout;if(!planeLayout(t,Depth32,layout,false))return false;bytes=layout.accessBytes;return true;}
++    if(t.format==Depth32){TextureLayoutSummary layout;if(!planeLayoutSummary(t,Depth32,layout,false))return false;bytes=layout.accessBytes;return true;}
+     return textureSize(t,bytes);
+ }
+ inline bool graphicsTextures(const Program &p,const Texture *textures,const Sampler *samplers) {
+@@ -756,7 +776,7 @@
+     }
+ }
+ inline bool planeSize(const Texture &t,uint32_t format,uint64_t &bytes) {
+-    TextureLayout layout;bytes=0;if(!planeLayout(t,format,layout,false))return false;bytes=layout.accessBytes;return true;
++    TextureLayoutSummary layout;bytes=0;if(!planeLayoutSummary(t,format,layout,false))return false;bytes=layout.accessBytes;return true;
+ }
+ inline bool textureBytes(const Texture &t,uint64_t &bytes) {
+     return colorFormat(t.format)?textureSize(t,bytes):planeSize(t,t.format,bytes);
+@@ -796,9 +816,9 @@
+     if(!a.resource || a.resource!=b.resource)return false;
+     Texture as=a,bs=b;as.layers=as.layerStride=as.cube=bs.layers=bs.layerStride=bs.cube=0;
+     if(!textureBytes(as,ab) || !textureBytes(bs,bb))return false;
+-    TextureLayout al,bl;uint64_t astride=0,bstride=0;
+-    if(a.layers || a.cube){if(!textureStorageLayout(a,al,false))return false;astride=al.layerStride;}
+-    if(b.layers || b.cube){if(!textureStorageLayout(b,bl,false))return false;bstride=bl.layerStride;}
++    TextureLayoutSummary al,bl;uint64_t astride=0,bstride=0;
++    if(a.layers || a.cube){if(!textureStorageSummary(a,al,false))return false;astride=al.layerStride;}
++    if(b.layers || b.cube){if(!textureStorageSummary(b,bl,false))return false;bstride=bl.layerStride;}
+     unsigned i=0,j=0,na=textureSlices(a),nb=textureSlices(b);
+     while(i<na && j<nb) {
+         uint64_t x=uint64_t(a.offset)+i*astride,y=uint64_t(b.offset)+j*bstride;
+@@ -855,11 +875,11 @@
+     }
+     if (d.depth.resource ? (d.depth.layers || d.depth.mipLevels>1 || !planeSize(d.depth,Depth32,bytes)) : !emptyTexture(d.depth)) return false;
+     if (d.stencil.resource ? (d.stencil.layers || d.stencil.mipLevels>1 || !planeSize(d.stencil,Stencil8,bytes)) : !emptyTexture(d.stencil)) return false;
+-    Texture planes[QGPU_COLOR_TARGET_COUNT+2];
+-    for(unsigned i=0;i<QGPU_COLOR_TARGET_COUNT;++i)planes[i]=colorTarget(d,i);
+-    planes[QGPU_COLOR_TARGET_COUNT]=d.depth;planes[QGPU_COLOR_TARGET_COUNT+1]=d.stencil;
+-    for (const auto &p:planes) if (p.resource && (p.width!=width || p.height!=height || p.samples!=d.rasterSamples)) return false;
+-    for(unsigned i=0;i<QGPU_COLOR_TARGET_COUNT+2;++i)for(unsigned j=i+1;j<QGPU_COLOR_TARGET_COUNT+2;++j)if(overlap(planes[i],planes[j]))return false;
++    const Texture *planes[QGPU_COLOR_TARGET_COUNT+2];
++    for(unsigned i=0;i<QGPU_COLOR_TARGET_COUNT;++i)planes[i]=&colorTarget(d,i);
++    planes[QGPU_COLOR_TARGET_COUNT]=&d.depth;planes[QGPU_COLOR_TARGET_COUNT+1]=&d.stencil;
++    for (const auto *p:planes) if (p->resource && (p->width!=width || p->height!=height || p->samples!=d.rasterSamples)) return false;
++    for(unsigned i=0;i<QGPU_COLOR_TARGET_COUNT+2;++i)for(unsigned j=i+1;j<QGPU_COLOR_TARGET_COUNT+2;++j)if(overlap(*planes[i],*planes[j]))return false;
+     return true;
+ }
+ // Keep the flush timestamp page separate from color data. The entire private
+diff --git a/drivers/include/GPUUserProtocol.h b/drivers/include/GPUUserProtocol.h
+--- a/drivers/include/GPUUserProtocol.h
++++ b/drivers/include/GPUUserProtocol.h
+@@ -12,14 +12,14 @@
+ constexpr uint32_t GMEMBytes = 1024 * 1024;
+ constexpr uint32_t PageBytes = 4096;
+ constexpr uint32_t MaxClients = 8, MaxContexts = 8, MaxQueues = 8, MaxBuffers = 32;
+-constexpr uint64_t MaxBufferBytes = 16 * 1024 * 1024;
++constexpr uint64_t MaxBufferBytes = 64 * 1024 * 1024;
+ // Logical resource bytes stay exact. Only pinned DMA/page-table spans round.
+ inline uint64_t pageSpanBytes(uint64_t bytes,uint64_t pageBytes=PageBytes) {
+     if(!bytes || bytes>MaxBufferBytes || pageBytes<PageBytes || pageBytes>65536 || (pageBytes&(pageBytes-1)))return 0;
+     const auto span=(bytes+pageBytes-1)&~(pageBytes-1);
+     return span<=MaxBufferBytes?span:0;
+ }
+-constexpr uint64_t MaxSessionBytes = 64 * 1024 * 1024;
++constexpr uint64_t MaxSessionBytes = 256 * 1024 * 1024;
+ constexpr uint32_t MaxTextureDimension = 16384, MaxTextureRowBytes = 0x3fffc0;
+ constexpr size_t MaxCopyBytes = 4096; // IOKit's in-band structure limit; OOL is rejected.
+ enum Feature : uint64_t {

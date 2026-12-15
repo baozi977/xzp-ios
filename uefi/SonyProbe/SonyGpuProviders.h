@@ -22,11 +22,11 @@ STATIC VOID SonyGpuEmitSpmiPolicy(VOID) {
 }
 STATIC VOID SonyGpuEmitProviders(VOID) {
  CONST UINT64 Cc[]={0x05065000,0x9000,0x00200000,0x94000};
- CONST UINT32 Roots[]={2,19200000,3,596059698,4,19200000,5,19200000};
+ CONST UINT32 Roots[]={2,19200000,3,670067049,4,19200000,5,19200000};
  CONST UINT32 Clocks[]={6,7,8,9,10},Domains[]={1,2},Resets[]={0,1,2,3};
  CONST UINT32 Supplies[]={
   2,19200000,2,0x1000,384,2,19200000,2,0x1001,384,
-  3,596059698,2,0x1000,384,3,596059698,2,0x1001,384,
+  3,670067049,2,0x1000,384,3,670067049,2,0x1001,384,
   4,19200000,2,0x1000,384,4,19200000,2,0x1001,384,
   5,19200000,2,0x1000,384,5,19200000,2,0x1001,384,
   0x80000001,0,2,0x1000,384,0x80000001,0,2,0x1001,384,
@@ -48,9 +48,9 @@ STATIC VOID SonyGpuEmitProviders(VOID) {
    // The Apple GIC specifier uses 1 for level, 0 for edge, with SPI ID + 32.
    CONST UINT32 Irq[]={332,1,361,1};DtProp("reg",Reg,sizeof(Reg));
    DtU32("interrupt-parent",SONY_USB_GIC_HANDLE);DtProp("interrupts",Irq,sizeof(Irq)); }
- { CONST UINT8 Cp[40]={0},Fw[64]={0};CONST UINT32 Gfx[4]={0},Power[]={1,596000097,968000,0};
+ { CONST UINT8 Cp[40]={0},Fw[64]={0};CONST UINT32 Gfx[4]={0},Power[]={1,670000048,1024000,0};
    CONST struct {UINT32 Values[8];UINT64 Ttbr,First,End;UINT32 Streams[16];} Smmu={{0},0,0x10000000,0x30000000,{0}};
-   CONST struct {UINT32 Version,Flags;UINT64 Average,Peak;UINT32 Port,Reserved;} Noc={0,0,240000000,800000000,1,0};
+   CONST struct {UINT32 Version,Flags;UINT64 Average,Peak;UINT32 Port,Reserved;} Noc={0,0,6400000000ULL,14431200000ULL,1,0};
    DtProp("qcom,gpu-handoff",Cp,sizeof(Cp));DtProp("qcom,gpu-firmware-handoff",Fw,sizeof(Fw));
    DtProp("qcom,gpu-gfx-handoff",Gfx,sizeof(Gfx));DtProp("qcom,gpu-firmware-power",Power,sizeof(Power));
    DtProp("qcom,adreno-smmu-handoff",&Smmu,sizeof(Smmu));DtProp("qcom,gpu-noc-handoff",&Noc,sizeof(Noc)); }

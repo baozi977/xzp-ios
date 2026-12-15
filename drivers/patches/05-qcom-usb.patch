@@ -1,0 +1,989 @@
+diff --git a/drivers/usb/QcomUSB/Info.plist b/drivers/usb/QcomUSB/Info.plist
+--- a/drivers/usb/QcomUSB/Info.plist
++++ b/drivers/usb/QcomUSB/Info.plist
+@@ -150,6 +150,113 @@
+ 			<key>IOProbeScore</key>
+ 			<integer>1000</integer>
+ 		</dict>
++		<key>SonyCompositeConfiguration</key>
++		<dict>
++			<key>CFBundleIdentifier</key>
++			<string>com.apple.iokit.IOUSBDeviceFamily</string>
++			<key>IOClass</key>
++			<string>IOUSBDeviceConfigurator</string>
++			<key>IOProviderClass</key>
++			<string>IOUSBDeviceController</string>
++			<key>IOPropertyMatch</key>
++			<dict>
++				<key>ConfigurationType</key>
++				<string>sonyComposite</string>
++			</dict>
++			<key>DeviceDescription</key>
++			<dict>
++				<key>ConfigurationDescriptors</key>
++				<array>
++					<dict>
++						<key>Interfaces</key>
++						<array>
++							<string>AppleUSBMux</string>
++							<string>SonyCDCControl</string>
++							<string>SonyCDCData</string>
++						</array>
++						<key>InterfaceAssociation</key>
++						<array>
++							<dict>
++								<key>FirstInterface</key>
++								<integer>1</integer>
++								<key>InterfaceCount</key>
++								<integer>2</integer>
++								<key>OverrideClass</key>
++								<integer>2</integer>
++								<key>OverrideSubClass</key>
++								<integer>2</integer>
++								<key>OverrideProtocol</key>
++								<integer>1</integer>
++							</dict>
++						</array>
++					</dict>
++				</array>
++				<key>deviceClass</key>
++				<integer>239</integer>
++				<key>deviceSubClass</key>
++				<integer>2</integer>
++				<key>deviceProtocol</key>
++				<integer>1</integer>
++			</dict>
++		</dict>
++		<key>SonyCDCControl</key>
++		<dict>
++			<key>CFBundleIdentifier</key>
++			<string>org.darwin.driver.QcomUSB</string>
++			<key>IOClass</key>
++			<string>QcomUSBConsole</string>
++			<key>IOProviderClass</key>
++			<string>IOUSBDeviceInterface</string>
++			<key>IOPropertyMatch</key>
++			<dict>
++				<key>USBDeviceFunction</key>
++				<string>SonyCDCControl</string>
++			</dict>
++		</dict>
++		<key>SonyCDCData</key>
++		<dict>
++			<key>CFBundleIdentifier</key>
++			<string>org.darwin.driver.QcomUSB</string>
++			<key>IOClass</key>
++			<string>QcomUSBConsole</string>
++			<key>IOProviderClass</key>
++			<string>IOUSBDeviceInterface</string>
++			<key>IOPropertyMatch</key>
++			<dict>
++				<key>USBDeviceFunction</key>
++				<string>SonyCDCData</string>
++			</dict>
++		</dict>
++		<key>QcomUSBSony</key>
++		<dict>
++			<key>CFBundleIdentifier</key>
++			<string>org.darwin.driver.QcomUSB</string>
++			<key>IOClass</key>
++			<string>QcomUSB</string>
++			<key>IOProviderClass</key>
++			<string>AppleARMIODevice</string>
++			<key>IONameMatch</key>
++			<string>sony,maple-dwc3</string>
++			<key>IOProbeScore</key>
++			<integer>1000</integer>
++		</dict>
++		<key>QcomUSBResourcesSony</key>
++		<dict>
++			<key>CFBundleIdentifier</key>
++			<string>org.darwin.driver.QcomUSB</string>
++			<key>IOClass</key>
++			<string>QcomUSBResources</string>
++			<key>IOProviderClass</key>
++			<string>AppleARMIODevice</string>
++			<key>IONameMatch</key>
++			<string>sony,maple-dwc3</string>
++			<key>IOMatchCategory</key>
++			<string>USBResources</string>
++			<key>IOResourceMatch</key>
++			<string>USBConnectorResources</string>
++			<key>IOProbeScore</key>
++			<integer>1000</integer>
++		</dict>
+ 	</dict>
+ </dict>
+ </plist>
+diff --git a/drivers/usb/QcomUSB/QcomUSB.cpp b/drivers/usb/QcomUSB/QcomUSB.cpp
+--- a/drivers/usb/QcomUSB/QcomUSB.cpp
++++ b/drivers/usb/QcomUSB/QcomUSB.cpp
+@@ -2,6 +2,8 @@
+ #include "QcomUSB.h"
+ #include "QcomUSBMapper.h"
+ #include "USBDirectDMA.h"
++#include "SonyUsbFirmwareProof.h"
++#include "SonyUsbRetained.h"
+ #include "USBIODMA.h"
+ #include <IOKit/IOLib.h>
+ #include <IOKit/IOMessage.h>
+@@ -62,12 +64,29 @@
+         auto *configuration=OSDynamicCast(OSData,bus->fPlatform->getProperty("configuration-string"));
+         if (configuration && !setProperty("configuration-string",configuration)) return false;
+         int console = 0;
+-        PE_parse_boot_argn("qcom.usb-cdc", &console, sizeof(console));
++        unsigned vendor = 0, product = 0;
++        static constexpr char sonyComposite[] = "sonyComposite";
++        const bool sony = bus->fPlatform->getProperty(SonyUsbDma::PolicyProperty);
++        const bool composite = sony && configuration && configuration->getLength() == sizeof(sonyComposite) &&
++            !memcmp(configuration->getBytesNoCopy(), sonyComposite, sizeof(sonyComposite));
++        if (sony && !composite) {
++            auto *identity = OSDynamicCast(OSData, bus->fPlatform->getProperty(SonyUsbDma::CdcIdentityProperty));
++            if (!identity || identity->getLength() != 8) return false;
++            const auto *bytes = static_cast<const uint8_t *>(identity->getBytesNoCopy());
++            vendor = QcomPower::le32(bytes);
++            product = QcomPower::le32(bytes + 4);
++            if (!vendor || vendor >= 0xffff || !product || product >= 0xffff) return false;
++            if (!setProperty("SonyUSBDiagnostic", true)) return false;
++            console = 1;
++        } else if (!sony) {
++            PE_parse_boot_argn("qcom.usb-cdc", &console, sizeof(console));
++            if (console == 1) {
++                PE_parse_boot_argn("qcom.usb-cdc-vid", &vendor, sizeof(vendor));
++                PE_parse_boot_argn("qcom.usb-cdc-pid", &product, sizeof(product));
++            }
++        }
+         if (!setProperty("USBDevicePersonality", console == 1 ? "CDCACM" : "Native")) return false;
+         if (console == 1) {
+-            unsigned vendor = 0, product = 0;
+-            PE_parse_boot_argn("qcom.usb-cdc-vid", &vendor, sizeof(vendor));
+-            PE_parse_boot_argn("qcom.usb-cdc-pid", &product, sizeof(product));
+             // Missing/invalid identity leaves the CDC personality selected;
+             // its start fails visibly rather than silently exposing Native.
+             if (!setProperty("USBConsoleVendorID", vendor, 32) ||
+@@ -347,7 +366,10 @@
+     if (USB::IOMemoryAPI::retirementReady(fMapper)) nub->dmaRetired();
+     // Never wait for a child stop while holding its work-loop gate. A native
+     // Family stop and the adapter's completion worker both need that gate.
+-    if (!nub->terminate(kIOServiceRequired | kIOServiceSynchronous) || nub->isOpen()) return false;
++    nub->waitQuiet(500 * kMillisecondScale);
++    if (!nub->terminate(kIOServiceRequired)) return false;
++    for (unsigned ms = 0; ms < 5000 && (nub->isOpen() || !nub->isInactive()); ms += 10) IOSleep(10);
++    if (nub->isOpen() || !nub->isInactive()) return false;
+     if (nub->getProvider() == this) nub->detach(this);
+     fNub = nullptr;
+     nub->release();
+@@ -444,7 +466,28 @@
+     // Even if a transient observation fault recovered to the same physical
+     // connection, a child may already have stopped on its closed admission
+     // stamp. Drain/recreate it instead of reopening that old controller.
++    const bool cycling = self->fSonyCycleDelay && !self->fSonyCycleFinished;
++    if (cycling && self->fRoles->current() == USB::Role::Device && !self->fSonyCycleAt)
++        self->fSonyCycleAt = ns + self->fSonyCycleDelay;
++    const bool detach = cycling && self->fSonyCycleAt && ns >= self->fSonyCycleAt &&
++        (!self->fSonyReattachAt || ns < self->fSonyReattachAt);
++    // Keep sampling real Type-C status. Only the explicit test delays role
++    // publication, so the normal stop path retires the live controller.
++    const bool testDetach = detach && observed == USB::Result::Success && signal.desired() == USB::Role::Device;
++    if (testDetach) signal = {};
+     auto result = self->fRoles->update(signal, ns / 1000, interrupted);
++    if (testDetach && !self->fSonyReattachAt && result == USB::Result::Success &&
++        self->fRoles->current() == USB::Role::None) {
++        UInt64 stopped = 0;
++        absolutetime_to_nanoseconds(mach_absolute_time(), &stopped);
++        self->fSonyReattachAt = stopped + 4000000000ULL;
++        IOLog("SONY_USB_RECONNECT_QUIESCED epoch=%llu\n", self->fRoles->epoch());
++    }
++    if (cycling && self->fSonyReattachAt && ns >= self->fSonyReattachAt &&
++        result == USB::Result::Success && self->fRoles->current() == USB::Role::Device) {
++        self->fSonyCycleFinished = true;
++        IOLog("SONY_USB_RECONNECT_REATTACHED epoch=%llu\n", self->fRoles->epoch());
++    }
+     if (self->fRoles->failed()) {
+         // Teardown may have closed admission while this transition was in
+         // flight. cleanup will prove halt and release, or pin the fault itself.
+@@ -659,8 +702,10 @@
+         const bool ownedSMMU=provider->getProperty("qcom,usb-smmu-handoff")!=nullptr;
+         const bool bypass=provider->getProperty(SMMU::BypassHandoffProperty)!=nullptr;
+         const bool physical=provider->getProperty(USB::FirmwarePhysical32Property)!=nullptr;
+-        if ((ownedSMMU && (bypass || physical)) || (bypass && physical) ||
+-            provider->getDeviceMemoryCount() != ((ownedSMMU || bypass || physical) ? 3u:2u)) goto fail;
++        const bool sony=provider->getProperty(SonyUsbDma::PolicyProperty)!=nullptr;
++        if ((sony && (ownedSMMU || bypass || physical)) ||
++            (ownedSMMU && (bypass || physical)) || (bypass && physical) ||
++            provider->getDeviceMemoryCount() != (sony ? SonyUsbRetained::MemoryCount : (ownedSMMU || bypass || physical) ? 3u : 2u)) goto fail;
+         auto *controllers = OSDynamicCast(OSArray, provider->getProperty("IOInterruptControllers"));
+         auto *specifiers = OSDynamicCast(OSArray, provider->getProperty("IOInterruptSpecifiers"));
+         if (!controllers || !specifiers || controllers->getCount()!=specifiers->getCount()) goto fail;
+@@ -671,8 +716,16 @@
+             SMMU::BypassHandoff handoff;
+             if(!QcomUSBMapper::bypassConfiguration(provider,fContract.addressBits,handoff))goto fail;
+         } else if (controllers->getCount()!=1 ||
++            (sony && !QcomUSBMapper::sonyPhysicalConfiguration(provider,fContract.addressBits)) ||
+             (physical && !QcomUSBMapper::firmwarePhysicalConfiguration(provider,fContract.addressBits))) goto fail;
+     }
++    if (auto *option = provider->getProperty("sony,maple-usb-reconnect-test")) {
++        auto *delay = OSDynamicCast(OSData, option);
++        if (!provider->getProperty(SonyUsbDma::PolicyProperty) || !delay || delay->getLength() != 4) goto fail;
++        const auto seconds = QcomPower::le32(static_cast<const UInt8 *>(delay->getBytesNoCopy()));
++        if (seconds < 100 || seconds > 200) goto fail;
++        fSonyCycleDelay = static_cast<UInt64>(seconds) * 1000000000;
++    }
+     fCoreMap = provider->mapDeviceMemoryWithIndex(0, kIOMapInhibitCache);
+     fScratchMap = provider->mapDeviceMemoryWithIndex(1, kIOMapInhibitCache);
+     if (!fCoreMap || !fScratchMap || fCoreMap->getPhysicalAddress() != 0x0a800000 ||
+diff --git a/drivers/usb/QcomUSB/QcomUSB.h b/drivers/usb/QcomUSB/QcomUSB.h
+--- a/drivers/usb/QcomUSB/QcomUSB.h
++++ b/drivers/usb/QcomUSB/QcomUSB.h
+@@ -98,6 +98,8 @@
+     USB::PlatformContract fContract{};
+     USB::ConnectorState fTarget{};
+     USB::ConnectorFence fConnector;
++    UInt64 fSonyCycleDelay = 0, fSonyCycleAt = 0, fSonyReattachAt = 0;
++    bool fSonyCycleFinished = false;
+     UInt64 fLease = 0;
+     bool fOpened = false, fGateAdded = false, fTimerAdded = false;
+     bool fReady = false, fStopping = false, fHardwareOwned = false, fPinned = false, fRoleIsolated = false;
+diff --git a/drivers/usb/QcomUSB/QcomUSBCDC.cpp b/drivers/usb/QcomUSB/QcomUSBCDC.cpp
+--- a/drivers/usb/QcomUSB/QcomUSBCDC.cpp
++++ b/drivers/usb/QcomUSB/QcomUSBCDC.cpp
+@@ -3,6 +3,7 @@
+ #include "QcomUSB.h"
+ #include "USBCDCACM.h"
+ #include "USBConsoleBridge.h"
++#include "SonyUsbDiagnostic.h"
+ #include "USBIODMA.h"
+ #include "DWC3Control.h"
+ #include "DWC3DeviceReset.h"
+@@ -44,6 +45,8 @@
+     Transfer out, in, notify;
+     DWC3::DeviceReset<DWC3::Core<USB::MMIO>, decltype(control), Transfer> busReset;
+     ACM acm;
++    SonyUsbDma::Diagnostic diagnostic;
++    const bool sonyDiagnostic;
+     uint64_t epoch, serial = 0, token = 0, controlDeadline = 0, stopDeadline = 0;
+     USB::Speed speed = USB::Speed::Unknown;
+     USB::SetupPacket setup{};
+@@ -63,6 +66,7 @@
+         descriptors(memory), controlData(memory), bulkOut(memory), bulkIn(memory), notification(memory),
+         control(core, io), out(core, io), in(core, io), notify(core, io), busReset(core, control, out, in, notify),
+         acm(uint16_t(vid), uint16_t(pid)),
++        sonyDiagnostic(provider->getProperty("SonyUSBDiagnostic") == kOSBooleanTrue),
+         epoch(provider->epoch()) { nub->retain(); loop->retain(); }
+     template<class F> IOReturn gated(F function) {
+         return gate->runAction([](OSObject *, void *arg, void *, void *, void *) -> IOReturn {
+@@ -106,6 +110,7 @@
+     // proved. Parent isolation is the only alternate proof; no bare timeout
+     // permits reclaiming these buffers or touching reset-held MMIO.
+     bool offline() {
++        diagnostic.reset();
+         running = false; ml_usb_console_set_enabled(false);
+         if (irq) irq->disable();
+         if (timer) timer->cancelTimeout();
+@@ -230,6 +235,7 @@
+         }
+         stopDeadline = 0;
+         if (all) {
++            diagnostic.reset();
+             configured = false; ml_usb_console_set_enabled(false); rxReady = false;
+             if (core.beginEndpointConfiguration(2) != Result::Success) { fault = true; return; }
+             if (response.value) for (unsigned ep : endpoints) {
+@@ -309,14 +315,22 @@
+             // Keep the unaccepted suffix in this DMA buffer. No next OUT is
+             // queued until the console has room, so the host sees USB NAK
+             // backpressure instead of losing input on ring/trylock contention.
+-            const auto result = ACM::drainReceive(static_cast<const uint8_t *>(bulkOut.bytes()), rxBytes,
+-                rxOffset, [](const uint8_t *bytes, unsigned count) { return ml_usb_console_write_rx(bytes, count); });
+-            if (!accepted(result)) { fault = true; return; }
+-            if (result == Result::Success) rxReady = false;
++            const auto *input = static_cast<const uint8_t *>(bulkOut.bytes());
++            if (sonyDiagnostic) {
++                if (acm.terminalOpen()) diagnostic.receive(input, rxBytes);
++                rxReady = false;
++            } else {
++                const auto result = ACM::drainReceive(input, rxBytes, rxOffset,
++                    [](const uint8_t *bytes, unsigned count) { return ml_usb_console_write_rx(bytes, count); });
++                if (!accepted(result)) { fault = true; return; }
++                if (result == Result::Success) rxReady = false;
++            }
+         }
+         if (!rxReady && !acm.stalled(ACM::Out) && !out.ownsBuffers() && !submit(ACM::Out, ACM::BufferBytes)) fault = true;
+         if (acm.terminalOpen() && !acm.stalled(ACM::In) && !in.ownsBuffers()) {
+-            const unsigned bytes = ml_usb_console_read_tx(bulkIn.bytes(), ACM::BufferBytes);
++            auto *output = static_cast<uint8_t *>(bulkIn.bytes());
++            unsigned bytes = sonyDiagnostic ? diagnostic.reply(output, ACM::BufferBytes) : 0;
++            if (!bytes) bytes = ml_usb_console_read_tx(output, ACM::BufferBytes);
+             if (bytes && !submit(ACM::In, bytes)) fault = true;
+         }
+         if (acm.needsNotification() && !acm.stalled(ACM::Notify) && !notify.ownsBuffers()) {
+diff --git a/drivers/usb/QcomUSB/QcomUSBMapper.cpp b/drivers/usb/QcomUSB/QcomUSBMapper.cpp
+--- a/drivers/usb/QcomUSB/QcomUSBMapper.cpp
++++ b/drivers/usb/QcomUSB/QcomUSBMapper.cpp
+@@ -1,5 +1,8 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ #include "QcomUSBMapper.h"
++#include "SonyUsbDmaIsolation.h"
++#include "SonyUsbFirmwareProof.h"
++#include "SonyUsbRetained.h"
+ #include "USBMMIO.h"
+ #include "DMARetirement.h"
+ #include "USBDirectDMA.h"
+@@ -196,6 +199,50 @@
+     SMMU::IORTTopology route;USB::FirmwareController binding{};
+     return provider && topology(provider,route,&binding) && bootStopped(binding);
+ }
++bool QcomUSBMapper::sonyPhysicalConfiguration(IOService *provider, unsigned bits) {
++    if (!provider || bits != 32 || provider->getDeviceMemoryCount() != SonyUsbRetained::MemoryCount ||
++        provider->getProperty("iommu-parent") || provider->getProperty("dma-coherent"))
++        return false;
++    for (unsigned index = 0; index < SonyUsbRetained::RegionCount; ++index) {
++        const auto &region = SonyUsbRetained::Regions[index];
++        auto *memory = provider->getDeviceMemoryWithIndex(SonyUsbRetained::FirstRegion + index);
++        if (!memory || memory->getPhysicalAddress() != region.address || memory->getLength() != region.length)
++            return false;
++    }
++    auto *policy = OSDynamicCast(OSData, provider->getProperty(SonyUsbDma::PolicyProperty));
++    if (!policy || policy->getLength() != 4 ||
++        QcomPower::le32(static_cast<const uint8_t *>(policy->getBytesNoCopy())) != 1)
++        return false;
++    auto *core = provider->getDeviceMemoryWithIndex(0);
++    auto *scratch = provider->getDeviceMemoryWithIndex(1);
++    auto *smmu = provider->getDeviceMemoryWithIndex(2);
++    if (!core || core->getPhysicalAddress() != 0x0a800000 || core->getLength() != 0xcd00 ||
++        !scratch || scratch->getPhysicalAddress() != 0x0a8f8800 || scratch->getLength() != 0x400 ||
++        !smmu || smmu->getPhysicalAddress() != SonyUsbDma::ApertureBase ||
++        smmu->getLength() != SonyUsbDma::ApertureSize)
++        return false;
++    auto *controllers = OSDynamicCast(OSArray, provider->getProperty("IOInterruptControllers"));
++    auto *specifiers = OSDynamicCast(OSArray, provider->getProperty("IOInterruptSpecifiers"));
++    if (!controllers || controllers->getCount() != 1 || !controllers->getObject(0) ||
++        !specifiers || specifiers->getCount() != 1)
++        return false;
++    auto *source = OSDynamicCast(OSData, specifiers->getObject(0));
++    const auto *irq = source && source->getLength() == 8 ?
++        static_cast<const uint8_t *>(source->getBytesNoCopy()) : nullptr;
++    int type = -1;
++    if (!irq || QcomPower::le32(irq) != 163 || QcomPower::le32(irq + 4) != 0 ||
++        provider->getInterruptType(0, &type) != kIOReturnSuccess || type != kIOInterruptTypeEdge)
++        return false;
++    auto *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane);
++    if (!chosen) return false;
++    auto *data = OSDynamicCast(OSData, chosen->getProperty(SonyUsbDma::FirmwareProofProperty));
++    SonyUsbDma::FirmwareProof proof{};
++    if (data && data->getLength() == sizeof(proof))
++        memcpy(&proof, data->getBytesNoCopy(), sizeof(proof));
++    chosen->release();
++    return proof.valid();
++}
++
+ bool QcomUSBMapper::firmwarePhysicalConfiguration(IOService *provider,unsigned bits) {
+     SMMU::IORTTopology route;
+     if (bits!=32 || !bypassMetadata(provider,bits,route) ||
+diff --git a/drivers/usb/QcomUSB/QcomUSBMapper.h b/drivers/usb/QcomUSB/QcomUSBMapper.h
+--- a/drivers/usb/QcomUSB/QcomUSBMapper.h
++++ b/drivers/usb/QcomUSB/QcomUSBMapper.h
+@@ -30,6 +30,7 @@
+     // owner. create performs the register snapshot after real NoC/BCR checks.
+     static bool captureConfiguration(IOService *,unsigned);
+     static bool bootConfiguration(IOService *);
++    static bool sonyPhysicalConfiguration(IOService *, unsigned);
+     static bool bypassCaptureConfiguration(IOService *,unsigned,SMMU::BypassMode * = nullptr);
+     static bool bypassConfiguration(IOService *,unsigned,SMMU::BypassHandoff &);
+     static IOReturn captureBypass(const Resources &,IOService *,unsigned);
+diff --git a/drivers/usb/QcomUSB/QcomUSBPHY.cpp b/drivers/usb/QcomUSB/QcomUSBPHY.cpp
+--- a/drivers/usb/QcomUSB/QcomUSBPHY.cpp
++++ b/drivers/usb/QcomUSB/QcomUSBPHY.cpp
+@@ -54,6 +54,7 @@
+     UInt64 serial = 0, lease = 0;
+     bool superSpeed = false, differential = false, opened = false, stopping = false;
+     UInt32 consumer = 0;
++    UInt32 deviceTrimOffset = 0;
+     USB::Role role=USB::Role::Device;
+     explicit State(IOService *nub) : provider(nub), bus(nub->getProvider()) {
+         provider->retain(); bus->retain(); lock = IOLockAlloc();
+@@ -67,6 +68,9 @@
+         if (!ClockController::valid(r.request) || r.request.version!=2 || r.request.size!=sizeof(r) ||
+             r.controller!=controller || r.consumer!=consumer || r.flags || r.request.operation!=operation || r.request.id!=id)
+             return USB::Result::HardwareError;
++        if (deviceTrimOffset && status != kIOReturnSuccess)
++            IOLog("SONY_USB_PHY clock_provider=%u operation=%u id=%u status=%x\n",
++                static_cast<unsigned>(controller), static_cast<unsigned>(operation), id, status);
+         value = r.request.value; return result(status);
+     }
+     IOReturn release() {
+@@ -99,7 +103,8 @@
+         // contents. Unlike a controller status register, this is not a test
+         // for an inaccessible bus. Check the mapping bounds instead.
+         if (calibration && calibration->failed()) return kIOReturnIOError;
+-        return nativeResult(usb2->start((fuse >> 16) & 15,role));
++        const auto offset = role == USB::Role::Device ? deviceTrimOffset : 0;
++        return nativeResult(usb2->start((fuse >> 16) & 15, role, offset));
+     }
+ };
+ 
+@@ -136,6 +141,12 @@
+                 s.differential = cell(static_cast<const UInt8 *>(reference->getBytesNoCopy()));
+             } else if (provider->getProperty("qcom,usb-phy-differential-ref")) goto fail;
+         }
++        if (auto *object = provider->getProperty("qcom,usb-phy-otp-trim-offset")) {
++            auto *offset = OSDynamicCast(OSData, object);
++            if (s.superSpeed || !third || !offset || offset->getLength() != 4) goto fail;
++            s.deviceTrimOffset = cell(static_cast<const UInt8 *>(offset->getBytesNoCopy()));
++            if (s.deviceTrimOffset > 15) goto fail;
++        }
+         s.consumer = s.superSpeed ? ClockController::USB3PHYConsumer : ClockController::USB2PHYConsumer;
+         if (!s.resources.configure(s.superSpeed, s.differential, rails, railCount)) goto fail;
+         if (!provider->open(this)) goto fail;
+diff --git a/drivers/usb/QcomUSB/QcomUSBResources.cpp b/drivers/usb/QcomUSB/QcomUSBResources.cpp
+--- a/drivers/usb/QcomUSB/QcomUSBResources.cpp
++++ b/drivers/usb/QcomUSB/QcomUSBResources.cpp
+@@ -7,6 +7,10 @@
+ #include "USBPhyProtocol.h"
+ #include "USBInterconnect.h"
+ #include "USBDirectDMA.h"
++#include "SonyUsbDmaIsolation.h"
++#include "SonyUsbFirmwareProof.h"
++#include "SonyUsbRetained.h"
++#include <libkern/c++/OSString.h>
+ #include "USBMMIO.h"
+ #include "DWC3Core.h"
+ #include <IOKit/IOLib.h>
+@@ -91,7 +95,26 @@
+     SMMU::BypassHandoff bypassProof{};
+     bool bypassRecorded=false,bypassConfigured=false;
+     SMMU::ContextHandoff physicalSnapshot{};
+-    bool physicalConfigured=false,physicalRecorded=false;
++    bool physicalConfigured=false,physicalRecorded=false,sonyConfigured=false;
++    struct SonyRetainedReader {
++        IOMemoryMap *maps[SonyUsbRetained::RegionCount]{};
++        USB::MMIO *registers[SonyUsbRetained::RegionCount]{};
++        uint32_t read(unsigned i, uint32_t offset) const {
++            return registers[i] ? registers[i]->readSnapshot32(offset) : UINT32_MAX;
++        }
++        void clear() {
++            for (unsigned i = 0; i < SonyUsbRetained::RegionCount; ++i) {
++                delete registers[i];
++                registers[i] = nullptr;
++                OSSafeReleaseNULL(maps[i]);
++            }
++        }
++    } sonyRetained;
++    bool sonyResetMayBeOpen = false;
++    bool sonyControllerReady = false;
++    bool sonyLocalClockHeld[SonyUsbRetained::LocalClockCount]{};
++    bool sonyWaitReported = false;
++    UInt32 sonyCoreHz = 0;
+     USB::ControllerResources<State> clocks{*this};
+     USB::DirectDMA<State> directDMA{*this};
+     UInt64 serial=0, lease=0, noticeLease=0, connectorLease=0, interconnectLease=0, phyLease[2]{};
+@@ -129,10 +152,13 @@
+     USB::Result request(ClockController::Operation op,UInt32 id,UInt64 &value) {
+         return clockRequest(ClockController::GCC,op,id,value);
+     }
+-    bool bootStopped() {return QcomUSBMapper::bootConfiguration(provider);}
++    bool bootStopped() {
++        return sonyConfigured ? QcomUSBMapper::sonyPhysicalConfiguration(provider,addressBits) :
++            QcomUSBMapper::bootConfiguration(provider);
++    }
+     USB::Result prepareClocks(UInt32 coreHz) {
+         if(!bootProfile)return USB::Result::Success;
+-        if(!ownedConfigured && !bypassConfigured && !physicalConfigured)return USB::Result::Unsupported;
++        if(!ownedConfigured && !bypassConfigured && !physicalConfigured && !sonyConfigured)return USB::Result::Unsupported;
+         return USB::prepareControllerBootResources(*this,coreHz);
+     }
+     USB::Result halt() {
+@@ -145,7 +171,7 @@
+         return io->failed() ? USB::Result::HardwareError : r;
+     }
+     USB::Result stopped() {
+-        if (clocks.inReset()) return USB::Result::Success;
++        if (sonyConfigured ? sonyRetained.read(0, 0) == 1 : clocks.inReset()) return USB::Result::Success;
+         if (!io || io->failed()) return USB::Result::NotReady;
+         const auto gctl=io->read(DWC3::GCTL);
+         if (gctl==UINT32_MAX) return USB::Result::HardwareError;
+@@ -197,6 +223,8 @@
+         return result(status);
+     }
+     USB::Result noc(USBInterconnect::Action action) {
++        if (sonyConfigured)
++            return action == USBInterconnect::Action::Release ? USB::Result::Success : sonyResources();
+         if (!interconnect) return USB::Result::NotReady;
+         USBInterconnect::Request r; r.action=action; r.lease=interconnectLease;
+         if (action==USBInterconnect::Action::Acquire) {
+@@ -238,8 +266,111 @@
+         OSSafeReleaseNULL(object);
+         return valid ? USB::Result::Success : USB::Result::NotReady;
+     }
++    USB::Result sonyResources() {
++        const bool ready = SonyUsbRetained::ready(sonyRetained, !sonyResetMayBeOpen, sonyResetMayBeOpen);
++        return ready ? USB::Result::Success : USB::Result::NotReady;
++    }
++    USB::Result sonyAcquireClocks() {
++        for (unsigned i = 0; i < SonyUsbRetained::RegionCount; ++i) {
++            const auto &region = SonyUsbRetained::Regions[i];
++            auto *map = provider->mapDeviceMemoryWithIndex(SonyUsbRetained::FirstRegion + i, kIOMapInhibitCache);
++            sonyRetained.maps[i] = map;
++            if (!map || !map->getVirtualAddress() || map->getPhysicalAddress() != region.address ||
++                map->getLength() != region.length)
++                return USB::Result::NotReady;
++            sonyRetained.registers[i] = new USB::MMIO(
++                reinterpret_cast<void *>(map->getVirtualAddress()), map->getLength());
++            if (!sonyRetained.registers[i]) return USB::Result::NotReady;
++        }
++        if (sonyResources() != USB::Result::Success) return USB::Result::NotReady;
++        UInt64 coreHz = 0, utmiHz = 0;
++        if (request(ClockController::GetRate, 163, coreHz) != USB::Result::Success ||
++            request(ClockController::GetRate, 164, utmiHz) != USB::Result::Success ||
++            (coreHz != 60000000 && coreHz != 120000000 && coreHz != 150000000) || utmiHz != 19200000)
++            return USB::Result::Unsupported;
++        sonyCoreHz = static_cast<UInt32>(coreHz);
++        return USB::Result::Success;
++    }
++    USB::Result sonyActivationStatus(const char *step, USB::Result result) {
++        IOLog("SONY_USB_ACTIVATE step=%s status=%x bcr=%08x gdsc=%08x master=%08x sleep=%08x utmi=%08x cfg=%08x axi=%08x power=%08x pll=%08x\n",
++            step, native(result), sonyRetained.read(0, 0), sonyRetained.read(0, 4),
++            sonyRetained.read(0, 8), sonyRetained.read(0, 0x0c), sonyRetained.read(0, 0x10),
++            sonyRetained.read(1, 0x18), sonyRetained.read(2, 0x24),
++            sonyRetained.read(3, 0x210), sonyRetained.read(3, 0x1a0));
++        return result;
++    }
++    USB::Result sonyActivate() {
++        if (!SonyUsbRetained::ready(sonyRetained, true))
++            return sonyActivationStatus("held-and-calibrated", USB::Result::NotReady);
++        UInt64 value = 0;
++        sonyResetMayBeOpen = true;
++        auto r = request(ClockController::DeassertReset, 18, value);
++        if (r != USB::Result::Success) return sonyActivationStatus("deassert", r);
++        if (!SonyUsbRetained::ready(sonyRetained, false, true, false))
++            return sonyActivationStatus("open-fabric-and-phy", USB::Result::NotReady);
++
++        // Configure the High-Speed clock path while only the inherited fabric
++        // is required. The master branch handshake can depend on this mux.
++        r = DWC3::setPipeClock(*scratchIO, true);
++        if (r != USB::Result::Success) return sonyActivationStatus("pipe-clock", r);
++        for (unsigned i = 0; i < SonyUsbRetained::LocalClockCount; ++i) {
++            const auto &clock = SonyUsbRetained::LocalClocks[i];
++            auto gate = sonyRetained.read(0, clock.offset);
++            if (gate == UINT32_MAX) return sonyActivationStatus("local-clock-read", USB::Result::HardwareError);
++            if (!(gate & 1)) {
++                value = 0;
++                r = request(ClockController::RetainClock, clock.id, value);
++                if (r != USB::Result::Success) return sonyActivationStatus("local-clock-vote", r);
++                sonyLocalClockHeld[i] = true;
++            }
++            for (unsigned attempt = 0; attempt < 150 && !SonyUsbRetained::gateOn(gate); ++attempt) {
++                IODelay(10);
++                gate = sonyRetained.read(0, clock.offset);
++            }
++            if (!SonyUsbRetained::gateOn(gate))
++                return sonyActivationStatus("local-clock-settle", USB::Result::NotReady);
++        }
++        return sonyActivationStatus("ready", sonyResources());
++    }
++    USB::Result sonyIsolate() {
++        if (!sonyResetMayBeOpen) return USB::Result::Success;
++        if (sonyRetained.read(0, 0) != 1) {
++            // Before the first successful handoff no code can have installed
++            // new DMA rings. Afterwards prove hardware halt before reset.
++            if (sonyControllerReady) {
++                if (sonyResources() != USB::Result::Success) return USB::Result::NotReady;
++                const auto halted = halt();
++                if (halted != USB::Result::Success) return halted;
++                sonyControllerReady = false;
++            }
++            for (unsigned i = SonyUsbRetained::LocalClockCount; i > 0; --i) {
++                if (!sonyLocalClockHeld[i - 1]) continue;
++                UInt64 value = 0;
++                const auto r = request(ClockController::ReleaseClock, SonyUsbRetained::LocalClocks[i - 1].id, value);
++                if (r != USB::Result::Success) return r;
++                sonyLocalClockHeld[i - 1] = false;
++            }
++            UInt64 value = 0;
++            const auto r = request(ClockController::AssertReset, 18, value);
++            if (r != USB::Result::Success) return r;
++        }
++        if (sonyRetained.read(0, 0) != 1) return USB::Result::HardwareError;
++        sonyResetMayBeOpen = false;
++        sonyControllerReady = false;
++        return USB::Result::Success;
++    }
+     USB::Result dmaAccessible() { return noc(USBInterconnect::Action::Check); }
+     USB::Result dmaRoute() {
++        if (sonyConfigured) {
++            if (bypassRegisters && !bypassRegisters->failed() &&
++                SonyUsbDma::noTranslation(*bypassRegisters) && !bypassRegisters->failed())
++                return USB::Result::Success;
++            if (!self->getProperty("SonyUSBDMAFault")) {
++                self->setProperty("SonyUSBDMAFault", true);
++                IOLog("SONY_USB_RESOURCE DMA snapshot changed or unreadable\n");
++            }
++            return USB::Result::HardwareError;
++        }
+         if(physicalConfigured) {
+             if(!physicalRecorded || !bypassRegisters || bypassRegisters->failed() ||
+                 !QcomUSBMapper::firmwarePhysicalConfiguration(provider,addressBits) ||
+@@ -257,6 +388,29 @@
+             !QcomUSBMapper::bypassConfiguration(provider,addressBits,current) || !bypassProof.same(current))return USB::Result::HardwareError;
+         return bypassProof.unchanged(bypassAccess) && !bypassRegisters->failed() ? USB::Result::Success:USB::Result::HardwareError;
+     }
++    USB::Result prepareSonyPhysical() {
++        auto r = dmaAccessible();
++        if (r != USB::Result::Success) return r;
++        r = dmaIsolated();
++        if (r != USB::Result::Success) return r;
++        if (!bypassMap)
++            bypassMap = provider->mapDeviceMemoryWithIndex(2, kIOMapInhibitCache);
++        if (!bypassMap || !bypassMap->getVirtualAddress() ||
++            bypassMap->getPhysicalAddress() != SonyUsbDma::ApertureBase ||
++            bypassMap->getLength() != SonyUsbDma::ApertureSize)
++            return USB::Result::NotReady;
++        if (!bypassRegisters)
++            bypassRegisters = new USB::MMIO(reinterpret_cast<void *>(bypassMap->getVirtualAddress()),
++                bypassMap->getLength());
++        r = dmaRoute();
++        if (r != USB::Result::Success) return r;
++        // DirectDMA rechecks the aperture state and actual BCR before granting.
++        USB::DirectDMAWindow window{1,32,0,0,uint64_t(1)<<32};
++        if (!provider->setProperty(USB::DirectDMAProperty, &window, sizeof(window)))
++            return USB::Result::NotReady;
++        self->setProperty("USBDMAValidation", "SonyPhysical32Trial");
++        return USB::Result::Success;
++    }
+     USB::Result prepareFirmwarePhysical() {
+         if(!physicalRecorded) {
+             const auto status=QcomUSBMapper::captureFirmwarePhysical(mapperResources(),provider,addressBits,physicalSnapshot);
+@@ -327,12 +481,19 @@
+         const bool bypassCapture=provider->getProperty(USB::DirectDMACaptureProperty)!=nullptr;
+         const bool bypass=bypassCapture || provider->getProperty(SMMU::BypassHandoffProperty)!=nullptr;
+         const bool physical=provider->getProperty(USB::FirmwarePhysical32Property)!=nullptr;
+-        const bool direct=physical || bypass || provider->getProperty(USB::DirectDMAProperty)!=nullptr;
++        const bool sony=provider->getProperty(SonyUsbDma::PolicyProperty)!=nullptr;
++        const bool direct=sony || physical || bypass || provider->getProperty(USB::DirectDMAProperty)!=nullptr;
+         const bool capture=provider->getProperty(SMMU::ContextCaptureProperty)!=nullptr;
+         const bool owned=capture || provider->getProperty("qcom,usb-smmu-handoff")!=nullptr;
+-        if ((direct && owned) || (physical && bypass) ||
++        if (sony && (!bootProfile || targetHz != 60000000 || maximumSpeed != 3 ||
++                !QcomUSBMapper::sonyPhysicalConfiguration(provider,addressBits))) {
++            self->setProperty("USBResourceWait", "SonyFirmwareProofOrApertures");
++            return false;
++        }
++        if ((direct && owned) || (physical && bypass) || (sony && (physical || bypass)) ||
+             (physical && !QcomUSBMapper::firmwarePhysicalConfiguration(provider,addressBits)) ||
+-            (lease && (direct!=directConfigured || owned!=ownedConfigured || bypass!=bypassConfigured || physical!=physicalConfigured))) return false;
++            (lease && (direct!=directConfigured || owned!=ownedConfigured || bypass!=bypassConfigured ||
++                physical!=physicalConfigured || sony!=sonyConfigured))) return false;
+         if(bypass) {
+             SMMU::BypassHandoff proof;
+             if(bypassCapture ? !QcomUSBMapper::bypassCaptureConfiguration(provider,addressBits) :
+@@ -354,7 +515,7 @@
+             if (lease) return false;
+             OSSafeReleaseNULL(mapper);
+         }
+-        if (direct && !bypassCapture && !physical) {
++        if (direct && !bypassCapture && !physical && !sony) {
+             USB::DirectDMAWindow window{};
+             if (readDMAWindow(window)!=USB::Result::Success || !window.valid(addressBits)) {
+                 self->setProperty("USBResourceWait","DirectDMATopology");return false;
+@@ -366,17 +527,31 @@
+             if (!mapper) { OSSafeReleaseNULL(object); self->setProperty("USBResourceWait","DeviceIOMapper"); return false; }
+         }
+         if (!direct && !owned && !mapperCurrent()) return false;
+-        directConfigured=direct;ownedConfigured=owned;bypassConfigured=bypass;physicalConfigured=physical;
+-        self->setProperty("USBDMAOwnershipMode",physical ? "FirmwarePhysical32Trial":bypass ? "VerifiedSMMUBypass":direct ? "ExplicitPhysicalWindow" : owned ? "OwnedSMMUContext":"PerDeviceIOMapper");
++        directConfigured=direct;ownedConfigured=owned;bypassConfigured=bypass;physicalConfigured=physical;sonyConfigured=sony;
++        self->setProperty("USBDMAOwnershipMode",sony ? "SonyPhysical32Trial":physical ? "FirmwarePhysical32Trial":bypass ? "VerifiedSMMUBypass":direct ? "ExplicitPhysicalWindow" : owned ? "OwnedSMMUContext":"PerDeviceIOMapper");
+         if (!phys[0]) phys[0]=copyPHY(bus,0x0c012000);
+         if (maximumSpeed==4 && !phys[1]) phys[1]=copyPHY(bus,0x0c010000);
+         if (!phys[0] || (maximumSpeed==4 && !phys[1])) { self->setProperty("USBResourceWait","CalibratedPHYServices"); return false; }
+         if (!connector) {
+             auto *object=IOService::getResourceService()->copyProperty(USBConnector::Resource);
+             connector=OSDynamicCast(IOService,object);
+-            if (!connector) { OSSafeReleaseNULL(object); return false; }
++            if (!connector) {
++                OSSafeReleaseNULL(object);
++                self->setProperty("USBResourceWait", "USBConnectorResources");
++                return false;
++            }
++        }
++        if (!below(connector,bus) || connector->getProperty("USBConnectorPowerReady")!=kOSBooleanTrue) {
++            self->setProperty("USBResourceWait", "ConnectorPowerReady");
++            return false;
++        }
++        if (sonyConfigured) {
++            UInt64 caps = 0;
++            const bool ready = request(ClockController::GetCapabilities, 0, caps) == USB::Result::Success &&
++                (caps & ClockController::Resets);
++            if (!ready) self->setProperty("USBResourceWait", "SonyGCCResetProvider");
++            return ready;
+         }
+-        if (!below(connector,bus) || connector->getProperty("USBConnectorPowerReady")!=kOSBooleanTrue) return false;
+         if (!interconnect) {
+             auto *object=IOService::getResourceService()->copyProperty(USBInterconnect::Resource);
+             interconnect=OSDynamicCast(IOService,object);
+@@ -401,7 +576,7 @@
+         auto *scratch=provider->getDeviceMemoryWithIndex(1);
+         if (!memory || memory->getPhysicalAddress()!=0x0a800000 || memory->getLength()!=DWC3::Aperture ||
+             !scratch || scratch->getPhysicalAddress()!=0x0a8f8800 || scratch->getLength()!=0x400 ||
+-            provider->getDeviceMemoryCount()!=((ownedConfigured || bypassConfigured || physicalConfigured) ? 3u:2u)) return USB::Result::Invalid;
++            provider->getDeviceMemoryCount()!=(sonyConfigured ? SonyUsbRetained::MemoryCount : (ownedConfigured || bypassConfigured || physicalConfigured) ? 3u : 2u)) return USB::Result::Invalid;
+         map=provider->mapDeviceMemoryWithIndex(0,kIOMapInhibitCache);
+         scratchMap=provider->mapDeviceMemoryWithIndex(1,kIOMapInhibitCache);
+         if (!map || !map->getVirtualAddress() || !scratchMap || !scratchMap->getVirtualAddress()) return USB::Result::NotReady;
+@@ -409,12 +584,16 @@
+         scratchIO=new USB::MMIO(reinterpret_cast<void *>(scratchMap->getVirtualAddress()),scratchMap->getLength());
+         if (!io || !scratchIO) return USB::Result::NotReady;
+         self->setProperty("USBResourceAcquireStage","ControllerClocks");
+-        r=clocks.acquire(targetHz); if (r!=USB::Result::Success) return r;
+-        if (!interconnect->open(self)) return USB::Result::Busy;
+-        interconnectOpen=true;
+-        self->setProperty("USBResourceAcquireStage","Interconnect");
+-        r=noc(USBInterconnect::Action::Acquire); if (r!=USB::Result::Success) return r;
++        r = sonyConfigured ? sonyAcquireClocks() : clocks.acquire(targetHz);
++        if (r != USB::Result::Success) return r;
++        if (!sonyConfigured) {
++            if (!interconnect->open(self)) return USB::Result::Busy;
++            interconnectOpen=true;
++            self->setProperty("USBResourceAcquireStage","Interconnect");
++            r=noc(USBInterconnect::Action::Acquire); if (r!=USB::Result::Success) return r;
++        }
+         self->setProperty("USBResourceAcquireStage","DMA");
++        if(sonyConfigured) {r=prepareSonyPhysical();if(r!=USB::Result::Success)return r;}
+         if(physicalConfigured) {r=prepareFirmwarePhysical();if(r!=USB::Result::Success)return r;}
+         if(bypassConfigured) {r=prepareBypass();if(r!=USB::Result::Success)return r;}
+         if (directConfigured) { r=directDMA.acquire(addressBits);if (r!=USB::Result::Success) return r; }
+@@ -436,8 +615,13 @@
+             if (r!=USB::Result::Success) return r;
+         }
+         self->setProperty("USBResourceAcquireStage","ControllerActivation");
+-        r=clocks.activate(); if (r!=USB::Result::Success) return r;
+-        r=DWC3::setPipeClock(*scratchIO,maximumSpeed==3); if (r!=USB::Result::Success) return r;
++        r = sonyConfigured ? sonyActivate() : clocks.activate();
++        if (r != USB::Result::Success) return r;
++        self->setProperty("USBResourceAcquireStage","PipeClock");
++        if (!sonyConfigured) {
++            r=DWC3::setPipeClock(*scratchIO,maximumSpeed==3); if (r!=USB::Result::Success) return r;
++        }
++        self->setProperty("USBResourceAcquireStage","ControllerHalt");
+         // BCR has erased the firmware rings. Establish a non-running Device
+         // view before QcomUSB probes, without enabling endpoints or events.
+         const auto ctl=io->read(DWC3::DCTL), gctl=io->read(DWC3::GCTL);
+@@ -445,19 +629,26 @@
+         io->write(DWC3::DEVTEN,0); io->write(DWC3::DCTL,ctl&~DWC3::Run);
+         io->write(DWC3::GCTL,(gctl&~DWC3::PortMask)|DWC3::PortDevice);
+         r=halt(); if (r!=USB::Result::Success) return r;
+-        if (!dmaCurrent()) return USB::Result::NotReady;
++        self->setProperty("USBResourceAcquireStage","LiveDMARoute");
++        if (sonyConfigured) {
++            r = directDMA.check();
++            if (r != USB::Result::Success) return sonyActivationStatus("live-dma", r);
++        } else if (!dmaCurrent()) return USB::Result::NotReady;
+         contract={2,USB::PlatformContract::Clocks|USB::PlatformContract::Rails|USB::PlatformContract::PHY|
+             USB::PlatformContract::Interconnect|USB::PlatformContract::Exclusive|
+-            (directConfigured ? USB::PlatformContract::DMABypass : 0u),clocks.coreHz(),19200000,addressBits,maximumSpeed,sourceMicroamps,0};
++            (directConfigured ? USB::PlatformContract::DMABypass : 0u),sonyConfigured ? sonyCoreHz : clocks.coreHz(),19200000,addressBits,maximumSpeed,sourceMicroamps,0};
+         self->setProperty("USBResourceAcquireStage","Ready");
+-        return contract.valid() ? USB::Result::Success : USB::Result::Invalid;
++        if (!contract.valid()) return USB::Result::Invalid;
++        if (sonyConfigured) sonyControllerReady = true;
++        return USB::Result::Success;
+     }
+     USB::Result release() {
+         contract={}; // partial teardown is never a usable resource contract
+         if (connectorLease) {
+             auto r=connectorCall(USBConnector::Operation::Source); if (r!=USB::Result::Success) return r;
+         }
+-        auto r=clocks.isolate(); if (r!=USB::Result::Success) return r;
++        auto r = sonyConfigured ? sonyIsolate() : clocks.isolate();
++        if (r != USB::Result::Success) return r;
+         if (ownedMapper) {
+             if (!ownedMapper->quiesce() || !ownedMapper->park()) return USB::Result::HardwareError;
+             isolatedDMA=true;
+@@ -467,6 +658,7 @@
+             }
+         }
+         r=directDMA.release();if (r!=USB::Result::Success) return r;
++        if (sonyConfigured) provider->removeProperty(USB::DirectDMAProperty);
+         for (unsigned i=2;i;--i) {
+             if (phyLease[i-1]) { r=phy(i-1,USBPHY::Operation::Disable); if (r!=USB::Result::Success) return r; }
+             if (phyOpen[i-1]) { phys[i-1]->close(self); phyOpen[i-1]=false; }
+@@ -475,7 +667,8 @@
+         if (interconnectOpen) { interconnect->close(self); interconnectOpen=false; }
+         if (connectorLease) { r=connectorCall(USBConnector::Operation::Release); if (r!=USB::Result::Success) return r; }
+         if (connectorOpen) { connector->close(self); connectorOpen=false; }
+-        r=clocks.release(); if (r!=USB::Result::Success) return r;
++        if (sonyConfigured) sonyRetained.clear();
++        else {r=clocks.release(); if (r!=USB::Result::Success) return r;}
+         delete io; io=nullptr; delete scratchIO; scratchIO=nullptr;
+         delete bypassRegisters;bypassRegisters=nullptr;OSSafeReleaseNULL(bypassMap);
+         OSSafeReleaseNULL(map); OSSafeReleaseNULL(scratchMap);
+@@ -491,6 +684,9 @@
+         isolatedDMA=true;return USB::Result::Success;
+     }
+     USB::Result target(const USB::PlatformRequest &request) {
++        if (sonyConfigured && (request.next != USB::Role::Device ||
++            request.connector.power != USB::PowerRole::Sink || request.source))
++            return USB::Result::Aborted;
+         USB::ConnectorState current{};
+         auto r=connectorCall(USBConnector::Operation::Sample,&current);
+         if (r==USB::Result::NotReady || r==USB::Result::Busy || r==USB::Result::Unsupported) return USB::Result::Aborted;
+@@ -568,7 +764,14 @@
+             self->publishResource(USB::PlatformResource,self); self->fPublished=true;
+             self->setProperty("USBResourceWait","OwnerAcquire");
+             rematch=true;
+-        } else timer->setTimeoutMS(1000);
++        } else {
++            if (!s.sonyWaitReported && s.provider->getProperty(SonyUsbDma::PolicyProperty)) {
++                auto *wait = OSDynamicCast(OSString, self->getProperty("USBResourceWait"));
++                IOLog("SONY_USB_RESOURCE wait=%s\n", wait ? wait->getCStringNoCopy() : "unknown");
++                s.sonyWaitReported = true;
++            }
++            timer->setTimeoutMS(1000);
++        }
+     }
+     IOLockUnlock(s.lock);
+     if (rematch) s.provider->registerService();
+@@ -623,6 +826,11 @@
+             IOSimpleLockUnlockEnableInterrupt(s.noticeLock,irq);
+         }
+         status=s.acquire();
++        if (s.sonyConfigured) {
++            auto *stage = OSDynamicCast(OSString, getProperty("USBResourceAcquireStage"));
++            IOLog("SONY_USB_RESOURCE acquire=%s status=%x\n",
++                stage ? stage->getCStringNoCopy() : "unknown", native(status));
++        }
+         setProperty("USBResourceAcquireStatus",static_cast<UInt32>(native(status)),32);
+         if (status==USB::Result::Success) r->resources=s.contract;
+         goto out;
+@@ -745,6 +953,7 @@
+         stop(fState->provider); if (fPinned) return;
+         auto *s=fState; fState=nullptr;
+         if (s->notifier) thread_call_free(s->notifier);
++        s->sonyRetained.clear();
+         delete s->io; delete s->scratchIO; OSSafeReleaseNULL(s->map); OSSafeReleaseNULL(s->scratchMap);
+         for (auto *phy:s->phys) if (phy) phy->release();
+         OSSafeReleaseNULL(s->connector); OSSafeReleaseNULL(s->interconnect); OSSafeReleaseNULL(s->mapper); OSSafeReleaseNULL(s->ownedMapper);
+diff --git a/drivers/usb/QcomUSB/USBPhy.h b/drivers/usb/QcomUSB/USBPhy.h
+--- a/drivers/usb/QcomUSB/USBPhy.h
++++ b/drivers/usb/QcomUSB/USBPhy.h
+@@ -20,6 +20,9 @@
+             switch (s.offset) {
+             case 0:case 4:case 0x2c:case 0xb4:case 0x184:case 0x18c:
+             case 0x218:case 0x21c:case 0x23c:case 0x240:break;
++            case 0x244:case 0x248: // QUSB2 PORT_TUNE3 and PORT_TUNE4
++                if (host) return false;
++                break;
+             case 0x210:
+                 if (!host || (i && i!=count-1)) return false;
+                 break;
+@@ -60,9 +63,12 @@
+         if (state!=State::Off || !device.valid(false) || !host.valid(true)) return false;
+         deviceTuning=device;hostTuning=host;return true;
+     }
+-    USB::Result start(unsigned trim, USB::Role role=USB::Role::Device) {
++    USB::Result start(unsigned trim, USB::Role role=USB::Role::Device,
++                      unsigned deviceTrimOffset=0) {
+         if (state != State::Off) return USB::Result::Busy;
+-        if (trim > 15 || (role!=USB::Role::Device && role!=USB::Role::Host)) return USB::Result::Invalid;
++        if (trim > 15 || deviceTrimOffset > 15 ||
++            (role != USB::Role::Device && (role != USB::Role::Host || deviceTrimOffset)))
++            return USB::Result::Invalid;
+         if (!resources.powered()) return USB::Result::NotReady;
+         state = State::Starting;
+         auto result = resources.reset(true);
+@@ -85,8 +91,12 @@
+                 for (auto setting : settings) io.write(setting.offset, setting.value);
+             }
+             // Zero is an unprogrammed OTP trim; retain the board's full byte.
+-            if (trim && update(Tune1, 0xf0, trim << 4) != USB::Result::Success)
+-                return failed(USB::Result::HardwareError);
++            if (trim) {
++                const auto adjusted = trim + deviceTrimOffset;
++                const auto saturated = adjusted > 15 ? 15 : adjusted;
++                if (update(Tune1, 0xf0, saturated << 4) != USB::Result::Success)
++                    return failed(USB::Result::HardwareError);
++            }
+             if (update(Power, 1, 0) != USB::Result::Success) return failed(USB::Result::HardwareError);
+         }
+         io.delay(250); // required 150us and subsequent 100us PLL settling
+diff --git a/drivers/usb/QcomUSB/USBRole.h b/drivers/usb/QcomUSB/USBRole.h
+--- a/drivers/usb/QcomUSB/USBRole.h
++++ b/drivers/usb/QcomUSB/USBRole.h
+@@ -79,14 +79,15 @@
+     Backend &backend;
+     Role active = Role::None;
+     ConnectorState route{}, candidate{}, observed{};
+-    uint64_t since = 0, lastTime = 0, generation = 0;
+-    bool fault = false, sampled = false, timeSeen = false, sleeping = false;
++    uint64_t since = 0, disconnectSince = 0, lastTime = 0, generation = 0;
++    bool fault = false, sampled = false, disconnectPending = false, timeSeen = false, sleeping = false;
+ 
+     Result nextEpoch() {
+         if (generation == UINT64_MAX) { fault = true; return Result::Overflow; }
+         ++generation; return Result::Success;
+     }
+     Result quiesce() {
++        disconnectPending = false; disconnectSince = 0;
+         const bool off = backend.source(false) == Result::Success;
+         bool idle = true;
+         if (active != Role::None) {
+@@ -115,6 +116,7 @@
+         fault = true; return reason == Result::Success ? Result::HardwareError : reason;
+     }
+     Result activate(const ConnectorState &target) {
++        disconnectPending = false; disconnectSince = 0;
+         const auto next = target.desired();
+         auto r = backend.source(false);
+         if (r != Result::Success) { fault = true; return Result::HardwareError; }
+@@ -136,6 +138,7 @@
+     }
+ public:
+     static constexpr uint64_t DebounceUS = 20000;
++    static constexpr uint64_t DeviceDisconnectDebounceUS = 300000;
+     explicit RoleSwitch(Backend &hardware) : backend(hardware) {}
+     Role current() const { return active; }
+     uint64_t epoch() const { return generation; }
+@@ -148,14 +151,14 @@
+         if (fault) return Result::NotReady;
+         if (sleeping) return Result::Success;
+         const auto result=quiesce();
+-        if (result==Result::Success) { sleeping=true;sampled=false;candidate={}; }
++        if (result==Result::Success) { sleeping=true;sampled=false;disconnectPending=false;disconnectSince=0;candidate={}; }
+         return result;
+     }
+     Result resume() {
+         if (fault || !sleeping || active!=Role::None) return Result::NotReady;
+         // No cached attachment is authoritative after a power cycle. The
+         // next live Sample starts a new debounce and controller epoch.
+-        sleeping=false;sampled=timeSeen=false;candidate=observed={};return Result::Success;
++        sleeping=false;sampled=disconnectPending=timeSeen=false;disconnectSince=0;candidate=observed={};return Result::Success;
+     }
+ 
+     Result update(ConnectorState signal, uint64_t nowUS, bool interrupted = false) {
+@@ -176,6 +179,18 @@
+             }
+         }
+         const auto next = signal.desired();
++        if (active == Role::Device && route.power != PowerRole::Source && !signal.overCurrent) {
++            if (next == Role::None || !signal.sameRoute(route)) {
++                sampled = false;
++                if (next == Role::None) candidate = {};
++                if (!disconnectPending) { disconnectPending = true; disconnectSince = nowUS; return Result::Busy; }
++                if (nowUS - disconnectSince < DeviceDisconnectDebounceUS) return Result::Busy;
++                disconnectPending = false; disconnectSince = 0;
++            } else {
++                disconnectPending = false; disconnectSince = 0;
++                return Result::Success;
++            }
++        } else { disconnectPending = false; disconnectSince = 0; }
+         if (next == Role::None) {
+             sampled = false; candidate = {};
+             return active == Role::None ? Result::Success : quiesce();
+@@ -194,7 +209,7 @@
+     // Keep connector observation history within the same platform lease.
+     Result resetAfterIsolation() {
+         active = Role::None; route = candidate = {};
+-        sampled = timeSeen = sleeping = false; since = lastTime = 0;
++        sampled = disconnectPending = timeSeen = sleeping = false; since = disconnectSince = lastTime = 0;
+         if (generation == UINT64_MAX) { fault = true; return Result::Overflow; }
+         ++generation; fault = false; return Result::Success;
+     }

@@ -1,0 +1,236 @@
+diff --git a/osfmk/arm64/sdm835.c b/osfmk/arm64/sdm835.c
+--- a/osfmk/arm64/sdm835.c
++++ b/osfmk/arm64/sdm835.c
+@@ -15,6 +15,7 @@
+ #include <pexpert/arm64/arm_smp.h>
+ #include <os/atomic_private.h>
+ 
++static bool xzpios_m1_qemu(void) { return (__builtin_arm_rsr64("MIDR_EL1") & 0xff00fff0) == 0x4100d080; }
+ static vm_offset_t sdm835_gicr;
+ static bool sdm835_gic_security_disabled;
+ static int sdm835_timer_trace;
+@@ -22,6 +23,7 @@
+ static uint32_t sdm835_timer_cpus;
+ static uint32_t sdm835_ipi_cpus;
+ extern bool PE_dispatch_irq(unsigned int intid);
++void sony_smp_return_poll(void);
+ static uint32_t
+ sdm835_read32(void *base, uint32_t offset)
+ {
+@@ -72,7 +74,7 @@
+ 			panic(QCOM_PLATFORM_NAME ": secondary CPU reached GIC before bootstrap");
+ 		}
+ 		PE_parse_boot_argn("storage-trace", &sdm835_timer_trace, sizeof(sdm835_timer_trace));
+-		vm_offset_t distributor = ml_io_map(QCOM_GICD_BASE, QCOM_GICD_SIZE);
++		vm_offset_t distributor = ml_io_map((xzpios_m1_qemu() ? 0x08000000 : QCOM_GICD_BASE), QCOM_GICD_SIZE);
+ 		if (!distributor) {
+ 			panic(QCOM_PLATFORM_NAME ": cannot map distributor");
+ 		}
+@@ -81,7 +83,7 @@
+ 			panic(QCOM_PLATFORM_NAME ": firmware must enable affinity routing and Group1NS (0x%x)", control);
+ 		}
+ 		sdm835_gic_security_disabled = (control & 0x40) != 0;
+-		base = ml_io_map(QCOM_GICR_BASE, QCOM_GICR_SIZE);
++		base = ml_io_map((xzpios_m1_qemu() ? 0x080a0000 : QCOM_GICR_BASE), QCOM_GICR_SIZE);
+ 		if (!base) {
+ 			panic(QCOM_PLATFORM_NAME ": cannot map redistributors");
+ 		}
+@@ -96,8 +98,8 @@
+ 	uint32_t local = 0;
+ 	enum arm_gic_result result = arm_gic_find_cpu(&io, QCOM_GICR_SIZE, affinity, &local);
+ 	if (result == ARM_GIC_OK) {
+-		result = arm_gic_init_cpu(&io, local, QCOM_VTIMER_INTID,
+-		    QCOM_IPI_INTID, QCOM_TIMER_HZ, sdm835_gic_security_disabled);
++		result = arm_gic_init_cpu(&io, local, (xzpios_m1_qemu() ? 27 : QCOM_VTIMER_INTID),
++		    QCOM_IPI_INTID, ((uint32_t)__builtin_arm_rsr64("CNTFRQ_EL0")), sdm835_gic_security_disabled);
+ 	}
+ 	if (result != ARM_GIC_OK) {
+ 		panic(QCOM_PLATFORM_NAME ": CPU 0x%x local GIC initialization failed (%u)", affinity, result);
+@@ -132,12 +134,12 @@
+ 	if (id >= 1020 && id <= 1023) {
+ 		return;
+ 	}
+-	if (id == QCOM_VTIMER_INTID) {
++	if (id == (xzpios_m1_qemu() ? 27 : QCOM_VTIMER_INTID)) {
+ 		uint32_t bit = 1U << cpu_number();
+ 		if (!(os_atomic_or_orig(&sdm835_timer_cpus, bit, relaxed) & bit)) {
+ 			kprintf("[ARM SMP] timer cpu=%u\n", cpu_number());
+ 		}
+-		if(sdm835_timer_trace && !(__builtin_arm_rsr64("MPIDR_EL1")&0xffff) && sdm835_boot_timer_ticks++<3)kprintf("[" QCOM_PLATFORM_NAME " timer] IRQ%u tick %u\n",QCOM_VTIMER_INTID,sdm835_boot_timer_ticks);
++		if(sdm835_timer_trace && !(__builtin_arm_rsr64("MPIDR_EL1")&0xffff) && sdm835_boot_timer_ticks++<3)kprintf("[" QCOM_PLATFORM_NAME " timer] IRQ%u tick %u\n",(xzpios_m1_qemu() ? 27 : QCOM_VTIMER_INTID),sdm835_boot_timer_ticks);
+ 		getCpuDatap()->cpu_decrementer = -1;
+ 		rtclock_intr(TRUE);
+ 	} else if (id == QCOM_IPI_INTID) {
+@@ -145,6 +147,9 @@
+ 		 * another core can deliver a fresh SGI while we process it. */
+ 		__builtin_arm_wsr64("ICC_EOIR1_EL1", iar);
+ 		__builtin_arm_isb(ISB_SY);
++#if defined(ARM64_BOARD_CONFIG_SDM835)
++		sony_smp_return_poll();
++#endif
+ 		cpu_signal_handler();
+ 		uint32_t bit = 1U << cpu_number();
+ 		if (!(os_atomic_or_orig(&sdm835_ipi_cpus, bit, relaxed) & bit)) {
+@@ -224,16 +229,152 @@
+ void
+ sdm835_early_puts(const char *s)
+ {
+-    if (!sdm835_early_uart_active) return;
+-    volatile uint32_t *uart = (void *)0x0c1b0000;
+-    while (*s) {
+-        unsigned int timeout = 1000000;
+-        while (!(uart[2] & 8) && --timeout) __asm__ volatile("yield");
+-        if (!timeout) return;
+-        uart[0x40 / 4] = 1;
+-        __builtin_arm_dsb(DSB_SY);
+-        uart[0x70 / 4] = (unsigned char)*s++;
+-        __builtin_arm_dsb(DSB_SY);
++    extern void xzpios_m1_log_putc(char); while (*s) xzpios_m1_log_putc(*s++);
++}
++#endif
++
++#if defined(ARM64_BOARD_CONFIG_SDM835)
++#include <kern/misc_protos.h>
++/* Sony's temporary loader runs on affinity 0. Transfer return to that core
++ * and use the existing Qualcomm SGI path to stop the rest. */
++#include <arm/cpu_topology.h>
++
++enum { SonyReturnRequested = 1, SonyReturnStopping = 2 };
++static unsigned sony_return_phase;
++
++bool sony_smp_activity(unsigned *timers, unsigned *ipis);
++
++bool
++sony_smp_activity(unsigned *timers, unsigned *ipis)
++{
++    unsigned count = ml_get_cpu_count();
++    *timers = os_atomic_load(&sdm835_timer_cpus, relaxed);
++    *ipis = os_atomic_load(&sdm835_ipi_cpus, relaxed);
++    return count == 8 && *timers == 0xff && *ipis == 0xff;
++}
++
++static uint32_t
++sony_return_affinity(void)
++{
++    return __builtin_arm_rsr64("MPIDR_EL1") & 0xffffff;
++}
++
++static uint64_t
++sony_return_counter(void)
++{
++    return __builtin_arm_rsr64("CNTPCT_EL0");
++}
++
++static uint64_t
++sony_return_limit(void)
++{
++    return 3 * __builtin_arm_rsr64("CNTFRQ_EL0");
++}
++
++extern void sony_emergency_note(unsigned reason, unsigned tick);
++static __attribute__((noreturn)) void
++sony_return_reset(void)
++{
++    sony_emergency_note(3, 0);
++    __asm__ volatile("msr daifset,#15\ndsb sy\nisb" ::: "memory");
++    (void)sdm835_psci(0x84000009, 0, 0); /* SYSTEM_RESET */
++    for (;;) __asm__ volatile("wfi" ::: "memory");
++}
++
++static __attribute__((noreturn)) void
++sony_return_cpu_off(void)
++{
++    __asm__ volatile("msr daifset,#15\nmsr cntv_ctl_el0,xzr\nmsr cntp_ctl_el0,xzr\n"
++                     "msr ICC_IGRPEN1_EL1,xzr\ndsb sy\nisb" ::: "memory");
++    (void)sdm835_psci(0x84000002, 0, 0); /* CPU_OFF */
++    sony_return_reset();
++}
++
++static void
++sony_return_record(unsigned off)
++{
++    extern void xzpios_m1_log_putc(char);
++    char line[100];
++    unsigned timers = os_atomic_load(&sdm835_timer_cpus, relaxed);
++    unsigned ipis = os_atomic_load(&sdm835_ipi_cpus, relaxed);
++    int length = snprintf(line, sizeof(line),
++        "\nSONY_SMP_RETURN timer_mask=%x ipi_mask=%x psci_off_mask=%x\n", timers, ipis, off);
++    if (length > 0 && length < (int)sizeof(line)) {
++        for (int i = 0; i < length; ++i) xzpios_m1_log_putc(line[i]);
++    }
++}
++
++void sony_smp_return_poll(void);
++void sony_smp_return_prepare(void);
++extern void xzpios_m1_return(void);
++
++void
++sony_smp_return_poll(void)
++{
++    unsigned phase = __atomic_load_n(&sony_return_phase, __ATOMIC_ACQUIRE);
++    if (!phase) return;
++    if (sony_return_affinity() != 0) {
++        if (phase == SonyReturnStopping) sony_return_cpu_off();
++    } else if (phase == SonyReturnRequested) {
++        xzpios_m1_return();
++    }
++}
++
++void
++sony_smp_return_prepare(void)
++{
++    unsigned count = ml_get_cpu_count();
++    if (count <= 1) return;
++    if (count != 4 && count != 8) sony_return_reset();
++
++    __asm__ volatile("msr daifset,#15\nisb" ::: "memory");
++    uint64_t start = sony_return_counter();
++    uint64_t limit = sony_return_limit();
++    if (sony_return_affinity() != 0) {
++        unsigned idle = 0;
++        if (__atomic_compare_exchange_n(&sony_return_phase, &idle, SonyReturnRequested,
++                false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
++            pe_sdm835_send_ipi(0);
++            __asm__ volatile("dsb ishst\nsev" ::: "memory");
++        }
++        do {
++            sony_smp_return_poll();
++            __asm__ volatile("yield");
++        } while (sony_return_counter() - start < limit);
++        sony_return_reset();
+     }
++
++    const ml_topology_info_t *topology = ml_get_topology_info();
++    unsigned expected = count == 8 ? 0xfe : 0x0e;
++    unsigned seen = 0;
++    for (unsigned i = 0; i < count; ++i) {
++        uint32_t bit = arm_smp_cpu_bit(topology->cpus[i].phys_id);
++        if (!bit || (seen & bit)) sony_return_reset();
++        seen |= bit;
++    }
++    if (seen != (expected | 1u)) sony_return_reset();
++
++    __atomic_store_n(&sony_return_phase, SonyReturnStopping, __ATOMIC_RELEASE);
++    for (unsigned i = 0; i < count; ++i) {
++        uint32_t affinity = topology->cpus[i].phys_id;
++        if (affinity) pe_sdm835_send_ipi(affinity);
++    }
++    __asm__ volatile("dsb ishst\nsev" ::: "memory");
++
++    do {
++        unsigned off = 0;
++        for (unsigned i = 0; i < count; ++i) {
++            uint32_t affinity = topology->cpus[i].phys_id;
++            /* AFFINITY_INFO(affinity, 0). OFF is 1, ON_PENDING is 2. */
++            if (affinity && sdm835_psci(0xc4000004, affinity, 0) == 1)
++                off |= arm_smp_cpu_bit(affinity);
++        }
++        if (off == expected) {
++            sony_return_record(off);
++            return;
++        }
++        __asm__ volatile("yield");
++    } while (sony_return_counter() - start < limit);
++    sony_return_reset();
+ }
+ #endif

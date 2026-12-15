@@ -1,0 +1,6 @@
+/* Copy or generate from your own test APFS container via scripts/generate_device_headers.py */
+#pragma once
+typedef struct { unsigned long long offset, bytes, fnv; } M2_CHECK;
+static const M2_CHECK m2_checks[] = {
+    { 0ULL, 8192ULL, 0x0000000000000000ULL },
+};

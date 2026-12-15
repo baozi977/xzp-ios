@@ -1,0 +1,19 @@
+diff --git a/osfmk/conf/files.arm64 b/osfmk/conf/files.arm64
+--- a/osfmk/conf/files.arm64
++++ b/osfmk/conf/files.arm64
+@@ -118,3 +118,15 @@
+ osfmk/arm/counter.c	standard
+ 
+ osfmk/arm64/sdm835.c standard
++
++osfmk/arm64/sony_m1_return.c standard
++
++
++
++
++
++osfmk/arm64/sony_watchdog_core.c standard
++
++osfmk/arm64/sony_boot_record.c standard
++
++osfmk/arm64/sony_m2_thread_owners.c standard

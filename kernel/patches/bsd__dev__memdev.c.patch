@@ -1,0 +1,12 @@
+diff --git a/bsd/dev/memdev.c b/bsd/dev/memdev.c
+--- a/bsd/dev/memdev.c
++++ b/bsd/dev/memdev.c
+@@ -450,7 +450,7 @@
+ 		}
+ 		memdev_info->mi_mdev = TRUE;
+ 		memdev_info->mi_phys = (mdev[devid].mdFlags & mdPhys) ? TRUE : FALSE;
+-		memdev_info->mi_base = (uint32_t)mdev[devid].mdBase;
++		memdev_info->mi_base = mdev[devid].mdBase;
+ 		memdev_info->mi_size = mdev[devid].mdSize;
+ 		break;
+ 

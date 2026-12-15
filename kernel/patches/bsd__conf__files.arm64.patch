@@ -1,0 +1,11 @@
+diff --git a/bsd/conf/files.arm64 b/bsd/conf/files.arm64
+--- a/bsd/conf/files.arm64
++++ b/bsd/conf/files.arm64
+@@ -23,3 +23,7 @@
+ bsd/dev/arm64/sdt_arm.c		optional config_dtrace
+ 
+ bsd/kern/bsd_stubs.c		standard
++
++bsd/dev/sony_m2_readprobe.c standard
++
++bsd/dev/redwood_ufshc.c standard

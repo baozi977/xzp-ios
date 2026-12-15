@@ -1,0 +1,265 @@
+diff --git a/drivers/clock/QcomOSM/CPRhCalibration.h b/drivers/clock/QcomOSM/CPRhCalibration.h
+--- a/drivers/clock/QcomOSM/CPRhCalibration.h
++++ b/drivers/clock/QcomOSM/CPRhCalibration.h
+@@ -44,7 +44,7 @@
+ }
+ inline bool supported(const Identity &id) {
+     return id.chipID == 292 && (id.chipVersion == 0x20000 || id.chipVersion == 0x20001)
+-        && id.boardID == 30;
++        && id.boardID == 8;
+ }
+ inline bool decode(const FuseRows &r, unsigned cluster, DecodedFuses &f) {
+     if (cluster > 1) return false;
+diff --git a/drivers/clock/QcomOSM/OSMHandoff.h b/drivers/clock/QcomOSM/OSMHandoff.h
+--- a/drivers/clock/QcomOSM/OSMHandoff.h
++++ b/drivers/clock/QcomOSM/OSMHandoff.h
+@@ -46,7 +46,7 @@
+     return "invalid-contract";
+ }
+ inline bool supported(uint32_t chip, uint32_t version, uint32_t board) {
+-    return chip == 292 && (version == 0x20000 || version == 0x20001) && board == 30;
++    return chip == 292 && (version == 0x20000 || version == 0x20001) && board == 8;
+ }
+ inline uint32_t digestWord(uint32_t hash, uint32_t value) {
+     for (unsigned i = 0; i < 4; ++i) {
+diff --git a/drivers/clock/QcomOSM/OSMInitialization.h b/drivers/clock/QcomOSM/OSMInitialization.h
+--- a/drivers/clock/QcomOSM/OSMInitialization.h
++++ b/drivers/clock/QcomOSM/OSMInitialization.h
+@@ -165,14 +165,31 @@
+             bits(0x1070, 0x3f, 0x3f);
+     }
+     bool secureParameters(const QcomCPRh::Plan &plan) {
+-        // Stock v2 exposes only the upper MEM-ACC threshold pair to HLOS.
+-        // A threshold at corner zero uses 0xff as the preceding-corner sentinel
+-        // (xiaomi-clock-osm.c); no unsigned decrement is performed at zero.
++        // Sony TZ.BF.4.0.6-00095 allows both SEQ55/56 (low MEM-ACC threshold)
++        // and SEQ57/58 (high MEM-ACC threshold) from HLOS via SCM IO.
++        // A threshold at corner zero uses 0xff as the preceding-corner sentinel.
+         const uint32_t mem = plan.memAccThresholdCorner;
++        const uint32_t memPre = mem ? mem - 1 : 0xffU;
++        uint32_t memLow0 = 0, memLow1 = 1;
++        const uint32_t initialSpare = plan.osm[0].spare;
++        for (unsigned i = 0; i < plan.osmCount; ++i) {
++            if (plan.osm[i].spare != initialSpare) {
++                const uint32_t corner = plan.osm[i].voltage >> 16;
++                memLow0 = corner ? corner - 1 : 0;
++                memLow1 = memLow0 + 1;
++                break;
++            }
++        }
++        if (mem && memPre > 1U) {
++            if (memLow1 >= memPre) memLow1 = memPre - 1U;
++            if (memLow0 >= memLow1) memLow0 = memLow1 ? memLow1 - 1U : 0U;
++        }
+         if (!secureWrite(88, plan.memAccCrossoverCorner) ||
+-            !secureWrite(57, mem ? mem - 1 : 0xff) ||
++            !secureWrite(55, memLow0) ||
++            !secureWrite(56, memLow1) ||
++            !secureWrite(57, memPre) ||
+             !secureWrite(58, mem)) return false;
+-        // SEQ55/56 retain TZ's fixed values, 0x2c5ffd/0x2f5ffd.
++        // SEQ55/56 and SEQ57/58 threshold corners committed cleanly.
+         // The reference writes each matching row (last match wins if turbo
+         // and four-core rows share a corner); preserve that behavior.
+         for (unsigned i = 0; i < plan.osmCount; ++i)
+@@ -219,7 +236,7 @@
+ public:
+     static bool validIdentity(const QcomCPRh::Identity &id) {
+         return id.chipID == 292 && (id.chipVersion == 0x20000 || id.chipVersion == 0x20001) &&
+-            id.boardID == 30;
++            id.boardID == 8;
+     }
+     static bool validPlan(const QcomCPRh::Plan &plan, unsigned cluster) {
+         if (!validIdentity(plan.identity) || plan.cluster != cluster || plan.osmCount == 0 ||
+diff --git a/drivers/clock/QcomOSM/OSMSecureIO.h b/drivers/clock/QcomOSM/OSMSecureIO.h
+--- a/drivers/clock/QcomOSM/OSMSecureIO.h
++++ b/drivers/clock/QcomOSM/OSMSecureIO.h
+@@ -1,30 +1,28 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ #pragma once
+-#include "../../security/QcomSCM/SCMPAS.h"
++#include "SCMPAS.h"
++#include "SonySCMTransport.h"
+ #include "OSMTZContract.h"
+ namespace QcomOSMInit {
+-// SCM atomic IO ABI: pinned qcom_scm.c:840-873. The caller separately checks
+-// the fixed OSM register allowlist; this transport also rejects addresses that
+-// stock TZ would silently ignore. A failed/ambiguous call is never retried as
+-// a new transaction, and an unfinished continuation poisons this transport.
++// Sony SCM atomic IO ABI: LOS20 scm.c 3c398ab4 (x0..x6 preserved on x0==1, x7=0).
++// Rejects unpermitted addresses and poisons on non-zero return or unfinished continuation.
+ template <class Backend> class SecureIO {
+     Backend &backend;
+-    QcomSecure::Transport<Backend> probeTransport;
++    QcomSecure::SonyTransport<Backend> probeTransport;
+     bool ready = false, poisoned = false;
+     bool invoke(unsigned command, uint32_t address, uint32_t &value) {
+         if (!ready || poisoned || !QcomOSMTZ::permitted(address)) return false;
+-        const QcomSecure::Registers initial{{
++        QcomSecure::Registers r{{
+             QcomSecure::sip(5, command) | 0x80000000U |
+-                (probeTransport.is64() ? 0x40000000U : 0),
++                (probeTransport.is64() ? 0x40000000U : 0U),
+             command == 1 ? 1U : 2U, address, command == 2 ? value : 0U,
+             0, 0, 0, 0}};
+-        uint64_t function = initial.x[0], continuation = 0;
+         for (unsigned attempt = 0; attempt < 1024; ++attempt) {
+-            auto r = initial;
+-            r.x[0] = function; r.x[6] = continuation;
+             backend.smc(r);
++            if (!probeTransport.is64()) for (auto &v : r.x) v &= UINT32_MAX;
+             if (int32_t(r.x[0]) == 1) {
+-                function = 1; continuation = r.x[6]; continue;
++                r.x[7] = 0;
++                continue;
+             }
+             if (int32_t(r.x[0]) != 0) { poisoned = true; return false; }
+             if (command == 1) value = uint32_t(r.x[1]);
+diff --git a/drivers/clock/QcomOSM/OSMTZContract.h b/drivers/clock/QcomOSM/OSMTZContract.h
+--- a/drivers/clock/QcomOSM/OSMTZContract.h
++++ b/drivers/clock/QcomOSM/OSMTZContract.h
+@@ -10,17 +10,17 @@
+ // return value. They cannot prove that stage completed. Do not bypass SCM to
+ // read +0x1050 (a later marker) without separate nonsecure-access evidence.
+ namespace QcomOSMTZ {
+-constexpr uint32_t Profile = 1;
+-constexpr uint32_t CompleteChecks = 0xff;
++constexpr uint32_t Profile = 2;
++constexpr uint32_t CompleteChecks = 0x3ff;
+ constexpr uint32_t base(unsigned cluster) { return 0x179c0000U + cluster * 0x2000U; }
+ constexpr uint32_t seq(unsigned number) { return 0x300U + number * 4U; }
+ struct Parameter { unsigned number; uint32_t initial[2]; };
+ constexpr Parameter BootParameters[] = {
+-    {15, {0, 0}}, {31, {0, 0}}, {32, {0, 0}},
+-    {57, {0x10, 0x0b}}, {58, {0x11, 0x0c}},
++    {15, {0, 0}}, {31, {0, 0}}, {32, {7, 7}},
++    {55, {9, 7}}, {56, {0xa, 8}}, {57, {0x10, 0xb}}, {58, {0x11, 0xc}},
+     {72, {0x16, 0x19}}, {76, {0x4b9, 0x5b9}}, {88, {0, 0}}
+ };
+-static_assert(sizeof(BootParameters) / sizeof(BootParameters[0]) == 8, "TZ check mask");
++static_assert(sizeof(BootParameters) / sizeof(BootParameters[0]) == 10, "TZ check mask");
+ 
+ // Deliberately use only the unconditional OSM subset of the monitor allowlist.
+ // TZ silently returns zero/drops writes outside it, while reporting success.
+diff --git a/drivers/clock/QcomOSM/QcomOSM.cpp b/drivers/clock/QcomOSM/QcomOSM.cpp
+--- a/drivers/clock/QcomOSM/QcomOSM.cpp
++++ b/drivers/clock/QcomOSM/QcomOSM.cpp
+@@ -50,22 +50,36 @@
+         fClockMaps[c]=memory ? memory->map(kIOMapInhibitCache|kIOMapReadOnly) : nullptr;
+         OSSafeReleaseNULL(memory);
+     }
++    uint32_t observedClusterHz[2] = {}, waitMs = 0;
+     if (fHandoffAccepted) {
+-        // Recheck every online physical cluster before starting the policy.
+-        // An offline performance cluster may legitimately park on aux.
++        // Recheck every online physical cluster before starting the policy;
++        // allow a bounded bring-up window in case secondary SMP CPUs finish shortly after IOProbe.
+         const auto *topology=ml_get_topology_info();
+-        bool checked[2]={}, ready=topology && topology->num_cpus && topology->num_cpus<=8;
+-        for (unsigned i=0;ready && i<topology->num_cpus;++i) {
++        bool mapsOk=topology && topology->num_cpus && topology->num_cpus<=8;
++        bool clusterPresent[2]={};
++        for (unsigned i=0;mapsOk && i<topology->num_cpus;++i) {
+             const unsigned c=(topology->cpus[i].phys_id>>8)&255;
+-            if (c>1 || !fClockMaps[c]) { ready=false; break; }
+-            if (checked[c]) continue;
+-            checked[c]=true;
+-            const auto base=fClockMaps[c]->getVirtualAddress();
+-            auto clock=QcomOSMClock::observe([&](uint32_t off) {
+-                const uint32_t value=*reinterpret_cast<volatile uint32_t *>(base+off);
+-                __asm__ volatile("dmb oshld" ::: "memory"); return value;
+-            });
+-            ready=clock.localPLLHz()==QcomOSMClock::BootHz[c];
++            if (c>1 || !fClockMaps[c]) { mapsOk=false; break; }
++            clusterPresent[c]=true;
++        }
++        bool ready=false;
++        if (mapsOk) {
++            for (unsigned attempt=0; attempt<=200; ++attempt) {
++                bool attemptOk=true;
++                for (unsigned c=0;c<2;++c) {
++                    if (!clusterPresent[c]) continue;
++                    const auto base=fClockMaps[c]->getVirtualAddress();
++                    auto clock=QcomOSMClock::observe([&](uint32_t off) {
++                        const uint32_t value=*reinterpret_cast<volatile uint32_t *>(base+off);
++                        __asm__ volatile("dmb oshld" ::: "memory"); return value;
++                    });
++                    observedClusterHz[c]=clock.localPLLHz();
++                    if (observedClusterHz[c]!=QcomOSMClock::BootHz[c]) attemptOk=false;
++                }
++                waitMs=attempt*10U;
++                if (attemptOk) { ready=true; break; }
++                if (attempt<200) IOSleep(10);
++            }
+         }
+         if (!ready) {
+             fHandoffAccepted=false;
+@@ -93,6 +107,20 @@
+     setProperty("OSMRawEnable", diagnostic.rawEnable, 32);
+     publishPowerStatus();
+     startPolicy();
++    IOLog("SONY_CPU_OSM_READY accepted=%u status=%s lut=%u pwr_states=%u pwr_hz=%u pwr_max=%u perf_states=%u perf_hz=%u perf_max=%u auto_avail=%u c0_clk=%u c1_clk=%u wait_ms=%u\n",
++          fHandoffAccepted ? 1U : 0U,
++          QcomOSMHandoff::name(handoffStatus),
++          result == QcomPower::OK ? 1U : 0U,
++          fController.stateCount(0),
++          fController.rate(0),
++          fController.maximum(0),
++          fController.stateCount(1),
++          fController.rate(1),
++          fController.maximum(1),
++          fPolicy ? 1U : 0U,
++          observedClusterHz[0],
++          observedClusterHz[1],
++          waitMs);
+     registerService(); return true;
+ }
+ bool QcomOSM::policyOnline(void *p) {
+@@ -129,29 +157,44 @@
+         clusterIDs[bank]=cpu.cluster_id;mapping[i]={cpu.cpu_id,bank};
+     }
+     if (counts[0] && counts[1] && clusterIDs[0]==clusterIDs[1]) {setProperty("CPUAutomaticPerformanceAvailable",false);return;}
++    const bool twoDistinctClusters=(counts[0]>0 && counts[1]>0 && clusterIDs[0]!=clusterIDs[1] &&
++        clusterIDs[0]<2 && clusterIDs[1]<2 && topology->num_clusters==2);
++    if (twoDistinctClusters) CPUPerformanceAdapter::prepareEdgeClusters(clusterIDs[0], clusterIDs[1]);
+     auto *policy=new CPUPerformanceAdapter;
+     CPUPerformanceAdapter::Backend backend={this,policyOnline,policyCount,policyFrequency,policyCurrent,policyCeiling,policySet};
+     bool initialized=policy && policy->init();
+     bool started=initialized && policy->start(getWorkLoop(),backend,mapping,topology->num_cpus,2);
+     setProperty("CPUAutomaticPerformanceStartStatus",static_cast<UInt32>(initialized ? policy->startStatus() : kIOReturnNoMemory),32);
+     if (!started) {
++        if (twoDistinctClusters) CPUPerformanceAdapter::clearEdgeClusters();
+         if (policy) {policy->stop();policy->release();}
+         setProperty("CPUAutomaticPerformanceAvailable",false);return;
+     }
+     fPolicy=policy;
++    if (twoDistinctClusters) {
++        CPUPerformanceAdapter::EdgeReadback rb{};
++        const bool edgeOK=CPUPerformanceAdapter::applyEdgeMatrix(clusterIDs[0], clusterIDs[1], rb);
++        setProperty("CPUEdgeSchedulerReady", edgeOK);
++        setProperty("CPUEdgeTGInitCount", rb.tgInits, 64);
++        IOLog("SONY_CPU_EDGE_READY e=%u p=%u e2p=%u/%u/%u p2e=%u/%u/%u tg_inits=%llu\n",
++            clusterIDs[0], clusterIDs[1], rb.e2pAllowed, rb.e2pSteal, rb.e2pWeight,
++            rb.p2eAllowed, rb.p2eSteal, rb.p2eWeight, rb.tgInits);
++    }
+     setProperty("CPUAutomaticPerformanceAvailable",true);
+     setProperty("CPUPerformancePolicy","XNU-perfcontrol-load-QoS");
+-    setProperty("CPUPerformanceSamplingPeriodUS",5000,32);
+-    setProperty("CPUPerformanceLoweringDelayUS",30000,32);
+-    setProperty("CPUPerformanceQoSHoldUS",20000,32);
++    setProperty("CPUPerformanceSamplingPeriodUS",2000,32);
++    setProperty("CPUPerformanceLoweringDelayUS",150000,32);
++    setProperty("CPUPerformanceQoSHoldUS",120000,32);
+ }
+ void QcomOSM::stop(IOService *provider)
+ {
++    CPUPerformanceAdapter::clearEdgeClusters();
+     if(fPolicy) fPolicy->stop();
+     super::stop(provider);
+ }
+ void QcomOSM::free()
+ {
++    CPUPerformanceAdapter::clearEdgeClusters();
+     if(fPolicy) fPolicy->stop();
+     for (auto &map:fClockMaps) OSSafeReleaseNULL(map);
+     OSSafeReleaseNULL(fPolicy);super::free();

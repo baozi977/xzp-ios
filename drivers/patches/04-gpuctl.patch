@@ -1,0 +1,140 @@
+diff --git a/tools/gpuctl/GPUConnection.cpp b/tools/gpuctl/GPUConnection.cpp
+--- a/tools/gpuctl/GPUConnection.cpp
++++ b/tools/gpuctl/GPUConnection.cpp
+@@ -3,6 +3,8 @@
+ #include <GPUSurfaceProtocol.h>
+ #include <GPUShaderProtocol.h>
+ #include <IOKit/IOReturn.h>
++#include <mach/mach.h>
++#include <mach/vm_map.h>
+ #include <stdio.h>
+ #include <string.h>
+ #include <time.h>
+@@ -108,10 +110,29 @@
+     return call(Native::NewResource, nullptr, 0, &args, sizeof(args), &out, sizeof(out));
+ }
+ kern_return_t NativeConnection::importClientBuffer(void *pointer,uint64_t bytes,Native::ResourceData &out) {
+-    out={};auto address=uint64_t(uintptr_t(pointer));auto pageBytes=getpagesize();
+-    if(pageBytes<=0 || !Native::validClientBuffer(address,bytes,uint64_t(pageBytes)))return BadArgument;
++    auto status=importClientBuffer(pointer,pointer,bytes,out);
++    if(status && pointer && bytes) {
++        vm_address_t regionAddr=uintptr_t(pointer);
++        vm_size_t regionSize=0;
++        vm_region_basic_info_data_64_t info{};
++        mach_msg_type_number_t count=VM_REGION_BASIC_INFO_COUNT_64;
++        mach_port_t obj=MACH_PORT_NULL;
++        if(vm_region_64(mach_task_self(),&regionAddr,&regionSize,VM_REGION_BASIC_INFO_64,
++            reinterpret_cast<vm_region_info_t>(&info),&count,&obj)==KERN_SUCCESS) {
++            if(obj)mach_port_deallocate(mach_task_self(),obj);
++            const uintptr_t addr=uintptr_t(pointer);
++            if(regionAddr<addr && addr<regionAddr+regionSize && regionSize<=MaxBufferBytes)
++                status=importClientBuffer(pointer,reinterpret_cast<void *>(regionAddr),bytes,out);
++        }
++    }
++    return status;
++}
++kern_return_t NativeConnection::importClientBuffer(void *pointer,void *base,uint64_t bytes,Native::ResourceData &out) {
++    out={};const auto address=uint64_t(uintptr_t(pointer)),baseAddr=uint64_t(uintptr_t(base?base:pointer));
++    const auto pageBytes=getpagesize();
++    if(pageBytes<=0 || !Native::validClientBufferSubrange(address,baseAddr,bytes,uint64_t(pageBytes)))return BadArgument;
+     Native::ResourceArgs args{};args.type=Native::ClientBuffer;
+-    args.clientAddress=args.clientBase=address;args.bytes=bytes;
++    args.clientAddress=address;args.clientBase=baseAddr;args.bytes=bytes;
+     auto status=call(Native::NewResource,nullptr,0,&args,sizeof(args),&out,sizeof(out));
+     if(status){out={};return status;}
+     bool valid=out.id && out.gpuAddress && out.cpuAddress==address && out.bytes==bytes &&
+@@ -243,6 +264,36 @@
+     }
+     __atomic_thread_fence(__ATOMIC_ACQUIRE);return KERN_SUCCESS;
+ }
++kern_return_t NativeConnection::pollQueueCompletions(const Native::NotificationData &data,Native::CompletionWindow &window,
++    uint64_t *failedTokens,uint32_t maxFailed,uint32_t &failedCount) {
++    failedCount=0;
++    if(!port)return NotOpen;
++    if(!data.address || !data.id || (maxFailed && !failedTokens))return BadArgument;
++    if(window.failed())return Error;
++    auto *memory=reinterpret_cast<IODataQueueMemory *>(uintptr_t(data.address));
++    while(IODataQueueDataAvailable(memory)) {
++        Native::Notification event{};uint32_t bytes=sizeof(event);
++        auto status=IODataQueueDequeue(memory,&event,&bytes);
++        if(status || bytes!=sizeof(event)) {
++            fprintf(stderr,"GPU_NOTIFICATION dequeue status=0x%x bytes=%u expected=%zu\n",status,bytes,sizeof(event));
++            return status?status:Error;
++        }
++        uint64_t failedEnd=0;uint32_t failureStatus=0;
++        auto observed=window.observeRecoverable(event,failedEnd,failureStatus);
++        if(observed==Native::CompletionWindow::Observation::Malformed) {
++            fprintf(stderr,"GPU_NOTIFICATION malformed token=%llu start=%llu end=%llu status=0x%x reserved=0x%x issued=%llu retired=%llu pending=%u\n",
++                (unsigned long long)event.token,(unsigned long long)event.startTime,(unsigned long long)event.endTime,
++                event.status,event.reserved,(unsigned long long)window.issued(),(unsigned long long)window.retired(),window.pending());
++            return Error;
++        }
++        if(observed==Native::CompletionWindow::Observation::Failed) {
++            fprintf(stderr,"GPU_NOTIFICATION job_failed pid=%d token=%llu status=0x%x recoverable_count=%llu\n",
++                getpid(),(unsigned long long)failedEnd,failureStatus,(unsigned long long)window.recoverableFailures());
++            if(failedCount<maxFailed)failedTokens[failedCount++]=failedEnd;
++        }
++    }
++    __atomic_thread_fence(__ATOMIC_ACQUIRE);return KERN_SUCCESS;
++}
+ kern_return_t NativeConnection::waitCompletion(const Native::NotificationData &data,uint64_t endToken,uint32_t timeoutMS) {
+     Native::CompletionWindow window;
+     if(!endToken || !window.admit(endToken-1,endToken))return BadArgument;
+diff --git a/tools/gpuctl/GPUConnection.h b/tools/gpuctl/GPUConnection.h
+--- a/tools/gpuctl/GPUConnection.h
++++ b/tools/gpuctl/GPUConnection.h
+@@ -32,6 +32,7 @@
+     kern_return_t setQueuePriority(uint32_t, const Native::QueuePriority &, uint32_t &);
+     kern_return_t newResource(uint64_t, Native::ResourceData &);
+     kern_return_t importClientBuffer(void *, uint64_t, Native::ResourceData &);
++    kern_return_t importClientBuffer(void *pointer, void *base, uint64_t bytes, Native::ResourceData &);
+     kern_return_t importSurface(uint32_t id, uint32_t plane, Native::ResourceData &);
+     kern_return_t deleteResource(uint32_t);
+     kern_return_t newShmem(uint64_t, Native::ShmemData &);
+@@ -43,6 +44,8 @@
+     static kern_return_t receiveNotification(mach_port_t, uint32_t timeoutMS, bool &received);
+     kern_return_t drainNotifications(const Native::NotificationData &);
+     kern_return_t pollCompletions(const Native::NotificationData &, Native::CompletionWindow &);
++    kern_return_t pollQueueCompletions(const Native::NotificationData &, Native::CompletionWindow &,
++        uint64_t *failedTokens, uint32_t maxFailed, uint32_t &failedCount);
+     kern_return_t waitCompletion(const Native::NotificationData &, uint64_t endToken, uint32_t timeoutMS = 2000);
+     kern_return_t waitCompletion(const Native::NotificationData &, Native::CompletionWindow &, uint64_t endToken, uint32_t timeoutMS = 2000);
+     kern_return_t writeCommands(const Native::ShmemData &, const Command *, uint32_t,
+diff --git a/tools/gpuctl/metalctl.mm b/tools/gpuctl/metalctl.mm
+--- a/tools/gpuctl/metalctl.mm
++++ b/tools/gpuctl/metalctl.mm
+@@ -159,6 +159,7 @@
+ #include "AIRNIROutputDiagnostics.h"
+ #include "RenderClearDiagnostics.h"
+ #include "GMEMDiagnostics.h"
++#include "RenderFeedbackDiagnostics.h"
+ 
+ // Separate shader launch from SSBO access before the larger pipeline exercise.
+ // Both stages use the public Metal JIT and real command-buffer completion.
+@@ -2252,8 +2253,8 @@
+         }
+         if(argc==5 && strcmp(argv[4],"iosurface"))return 64;
+     }
+-    if ((argc != 2 && !sized) || (strcmp(argv[1], "gmem-test") && strcmp(argv[1], "clear-target-test") && strcmp(argv[1], "clear-tail-target-test") && strcmp(argv[1], "clear-test") && strcmp(argv[1], "word-window-test") && strcmp(argv[1], "readonly-feedback-test") && strcmp(argv[1], "astc-test") && strcmp(argv[1], "fluidity-assets") && strcmp(argv[1], "fluidity-test") && strcmp(argv[1], "rg32-test") && strcmp(argv[1], "uint-texture-test") && strcmp(argv[1], "air-nir-output-test") && strcmp(argv[1], "render-clear-test") && strcmp(argv[1], "info") && strcmp(argv[1], "cleanup-test") && strcmp(argv[1], "mixed-test") && strcmp(argv[1], "constant-window-test") && strcmp(argv[1], "shader-probe") && strcmp(argv[1], "shader-empty-probe") && strcmp(argv[1], "shader-store-probe") && strcmp(argv[1], "render-probe") && strcmp(argv[1], "ca-render-probe") && strcmp(argv[1], "blit-test") && strcmp(argv[1], "fence-test") && strcmp(argv[1], "pipeline-test") && strcmp(argv[1], "air-test") && strcmp(argv[1], "jit-test") && strcmp(argv[1], "render-state-test") && strcmp(argv[1], "indexed-test") && strcmp(argv[1], "varying-test") && strcmp(argv[1], "depth-stencil-test") && strcmp(argv[1], "vertex-test") && strcmp(argv[1], "vertex-air-test") && strcmp(argv[1], "surface-test") && strcmp(argv[1], "direct-drawable-test") && strcmp(argv[1], "presentation-test") && strcmp(argv[1], "inline-test"))) {
+-        fprintf(stderr, "usage: metalctl [--system] info|gmem-test|clear-test|clear-target-test|clear-tail-target-test|word-window-test|readonly-feedback-test|astc-test|fluidity-assets|fluidity-test|rg32-test|uint-texture-test|air-nir-output-test|render-clear-test|cleanup-test|mixed-test|constant-window-test|shader-probe|shader-empty-probe|shader-store-probe|render-probe|ca-render-probe|blit-test|fence-test|pipeline-test|air-test|jit-test|render-state-test|indexed-test|varying-test|depth-stencil-test|vertex-test|vertex-air-test|surface-test|direct-drawable-test|presentation-test|inline-test\n       metalctl [--system] ca-render-probe [width height [iosurface]]\n       metalctl [--system] render-state-test [width height]\n"); return 64;
++    if ((argc != 2 && !sized) || (strcmp(argv[1], "render-feedback-test") && strcmp(argv[1], "gmem-test") && strcmp(argv[1], "gmem-bgra-audit") && strcmp(argv[1], "clear-target-test") && strcmp(argv[1], "clear-tail-target-test") && strcmp(argv[1], "clear-test") && strcmp(argv[1], "word-window-test") && strcmp(argv[1], "readonly-feedback-test") && strcmp(argv[1], "astc-test") && strcmp(argv[1], "fluidity-assets") && strcmp(argv[1], "fluidity-test") && strcmp(argv[1], "rg32-test") && strcmp(argv[1], "uint-texture-test") && strcmp(argv[1], "air-nir-output-test") && strcmp(argv[1], "render-clear-test") && strcmp(argv[1], "info") && strcmp(argv[1], "cleanup-test") && strcmp(argv[1], "mixed-test") && strcmp(argv[1], "constant-window-test") && strcmp(argv[1], "shader-probe") && strcmp(argv[1], "shader-empty-probe") && strcmp(argv[1], "shader-store-probe") && strcmp(argv[1], "render-probe") && strcmp(argv[1], "ca-render-probe") && strcmp(argv[1], "blit-test") && strcmp(argv[1], "fence-test") && strcmp(argv[1], "pipeline-test") && strcmp(argv[1], "air-test") && strcmp(argv[1], "jit-test") && strcmp(argv[1], "render-state-test") && strcmp(argv[1], "indexed-test") && strcmp(argv[1], "varying-test") && strcmp(argv[1], "depth-stencil-test") && strcmp(argv[1], "vertex-test") && strcmp(argv[1], "vertex-air-test") && strcmp(argv[1], "surface-test") && strcmp(argv[1], "direct-drawable-test") && strcmp(argv[1], "presentation-test") && strcmp(argv[1], "inline-test"))) {
++        fprintf(stderr, "usage: metalctl [--system] info|render-feedback-test|gmem-test|gmem-bgra-audit|clear-test|clear-target-test|clear-tail-target-test|word-window-test|readonly-feedback-test|astc-test|fluidity-assets|fluidity-test|rg32-test|uint-texture-test|air-nir-output-test|render-clear-test|cleanup-test|mixed-test|constant-window-test|shader-probe|shader-empty-probe|shader-store-probe|render-probe|ca-render-probe|blit-test|fence-test|pipeline-test|air-test|jit-test|render-state-test|indexed-test|varying-test|depth-stencil-test|vertex-test|vertex-air-test|surface-test|direct-drawable-test|presentation-test|inline-test\n       metalctl [--system] ca-render-probe [width height [iosurface]]\n       metalctl [--system] render-state-test [width height]\n"); return 64;
+     }
+     @autoreleasepool {
+         NSError *error = nil;
+@@ -2288,6 +2289,7 @@
+                 printf("METAL_DIAGNOSTICS enabled=%u\n",[(id<QcomMetalDiagnosticConfiguration>)device qcomMetalDiagnosticsEnabled]?1:0);
+             return 0;
+         }
++        if (!strcmp(argv[1], "render-feedback-test")) return renderFeedbackTest(device);
+         if (!strcmp(argv[1], "clear-test")) return clearKernels(device);
+         if (!strcmp(argv[1], "clear-target-test")) return clearKernels(device,true);
+         if (!strcmp(argv[1], "clear-tail-target-test")) return clearKernels(device,false,true);
+@@ -2300,6 +2302,7 @@
+         if (!strcmp(argv[1], "fence-test")) return fences(device);
+         if (!strcmp(argv[1], "astc-test")) return astcTextures(device);
+         if (!strcmp(argv[1], "gmem-test")) return gmemTest(device);
++        if (!strcmp(argv[1], "gmem-bgra-audit")) return gmemBgraAudit(device);
+         if (!strcmp(argv[1], "readonly-feedback-test")) return framebufferReadOnly(device);
+         if (!strcmp(argv[1], "direct-drawable-test")) return directDrawableAdmission(device);
+         if (!strcmp(argv[1], "presentation-test")) return presentationPipeline(device);

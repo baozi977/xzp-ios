@@ -1,0 +1,562 @@
+diff --git a/drivers/gpu/QcomMTL/Info.plist b/drivers/gpu/QcomMTL/Info.plist
+--- a/drivers/gpu/QcomMTL/Info.plist
++++ b/drivers/gpu/QcomMTL/Info.plist
+@@ -9,9 +9,9 @@
+ 	<key>CFBundleName</key>
+ 	<string>QcomMTLDriver</string>
+ 	<key>CFBundleVersion</key>
+-	<string>1.52.7</string>
++	<string>1.52.8</string>
+ 	<key>CFBundleShortVersionString</key>
+-	<string>1.52.7</string>
++	<string>1.52.8</string>
+ 	<key>CFBundlePackageType</key>
+ 	<string>BNDL</string>
+ 	<key>CFBundleInfoDictionaryVersion</key>
+diff --git a/drivers/gpu/QcomMTL/MetalTexture.h b/drivers/gpu/QcomMTL/MetalTexture.h
+--- a/drivers/gpu/QcomMTL/MetalTexture.h
++++ b/drivers/gpu/QcomMTL/MetalTexture.h
+@@ -20,8 +20,12 @@
+         (offset&(alignment-1)) || (pitch&(alignment-1)))return false;
+     Shader::Texture candidate{resource,uint32_t(offset),uint32_t(width),uint32_t(height),uint32_t(pitch),format,0,swizzle};
+     Shader::TextureLayout checked;
+-    if(!Shader::textureLayout(candidate,checked,false) || checked.accessBytes>bufferBytes-offset ||
+-        (imagePitch && (imagePitch<checked.accessBytes || imagePitch>bufferBytes-offset)))return false;
++    if(!Shader::textureLayout(candidate,checked,false) || checked.accessBytes>bufferBytes-offset)return false;
++    const uint32_t cpp=Shader::formatBytes(format);
++    const uint64_t blockRows=Shader::formatBlocks(height,format);
++    const uint64_t activeRowBytes=uint64_t(Shader::formatBlocks(width,format))*cpp;
++    const uint64_t minImageBytes=blockRows?(blockRows-1)*pitch+activeRowBytes:0;
++    if(imagePitch && (imagePitch<minImageBytes || imagePitch>bufferBytes-offset))return false;
+     out=candidate;layout=checked;return true;
+ }
+ 
+diff --git a/drivers/gpu/QcomMTL/QcomMTL.mm b/drivers/gpu/QcomMTL/QcomMTL.mm
+--- a/drivers/gpu/QcomMTL/QcomMTL.mm
++++ b/drivers/gpu/QcomMTL/QcomMTL.mm
+@@ -226,7 +226,7 @@
+     GPU::MetalUpload::Pool<> _inlinePool;
+     NSLock *_compilerLock;
+     NSMapTable<NSString *, id> *_libraryCache;
+-    BOOL _jit,_batchShaders,_mixedBatchShaders,_pipelinedAdmission,_completionNotifications,_surfaceFences,_gmem,_gmemSupported;
++    BOOL _jit,_batchShaders,_mixedBatchShaders,_pipelinedAdmission,_completionNotifications,_surfaceFences,_gmem,_gmemSupported,_gmemRMW,_gmemSelective,_gmemForced;
+     uint64_t _gmemPasses;
+     uint32_t _acceleratorService;
+     QcomMTLDeviceLimits _nativeLimits;
+@@ -351,7 +351,7 @@
+ @property (nonatomic) uint8_t value;
+ @property (nonatomic) BOOL wordPattern, pairPattern;
+ @property (nonatomic) uint32_t wordValue, wordHigh, shaderOpcode;
+-@property (nonatomic) BOOL shaderBufferWrites, immutableFill, gmemEligible, framebufferReads;
++@property (nonatomic) BOOL shaderBufferWrites, immutableFill, gmemEligible, framebufferReads, framebufferRMW;
+ @property (nonatomic, copy) NSData *renderPass;
+ @property (nonatomic) NSUInteger renderPassDraws;
+ @property (nonatomic, copy) NSData *shaderPayload;
+@@ -505,6 +505,8 @@
+     dispatch_semaphore_t _capacity;
+     BOOL _hasSubmitted,_drainScheduled,_finishScheduled;
+     NSUInteger _priority,_backgroundPriority;
++    uint64_t _failedTokens[64];
++    uint32_t _failedTokenCursor;
+     __weak QcomMTLCommandBuffer *_executing;
+     __weak QcomMTLCommandBuffer *_presentationBarrier;
+ }
+@@ -523,6 +525,8 @@
+ - (void)pollNative:(BOOL)watchdog;
+ - (void)notificationReady;
+ - (void)failNative:(kern_return_t)status;
++- (void)recordFailedToken:(uint64_t)token;
++- (BOOL)hasFailedTokenInRange:(uint64_t)first last:(uint64_t)last;
+ - (kern_return_t)admitNative;
+ - (kern_return_t)deferNativeForBuffer:(QcomMTLCommandBuffer *)buffer;
+ - (kern_return_t)waitNative:(uint64_t)token buffer:(QcomMTLCommandBuffer *)buffer allQueues:(BOOL)all;
+@@ -558,7 +562,7 @@
+     BOOL _awaitingRetirement,_inRetirement,_nativeAdmitted;
+     BOOL _presentationsSubmitted,_writesDrawable;
+     BOOL _cleanupStarted,_cleanupFinished;
+-    uint64_t _completionToken,_timingIdentity;
++    uint64_t _completionToken,_firstSubmittedToken,_lastSubmittedToken,_timingIdentity;
+     NSUInteger _nextOperation;
+     NSData *_executionResponsibleTasks;
+     kern_return_t _eventResult;
+@@ -578,7 +582,7 @@
+ - (NSArray *)copyResourcesAndResolveFences;
+ - (void)recordBarrierWithResources:(NSArray *)resources;
+ - (void)markScheduled;
+-- (void)markNativeAdmitted;
++- (void)markNativeAdmittedWithToken:(uint64_t)endToken;
+ - (BOOL)nativeAdmitted;
+ - (void)dispatchHandlers:(NSArray *)handlers scheduled:(BOOL)scheduled;
+ - (void)recordEvent:(id<MTLEvent>)event value:(uint64_t)value signal:(BOOL)signal;
+@@ -767,7 +771,7 @@
+     NSUInteger _width,_height;
+     GPU::RenderPass::Description _renderPass;
+     NSUInteger _passStart,_passDrawStart;
+-    BOOL _gmemCandidate;
++    BOOL _gmemCandidate,_gmemForcedPass;
+ }
+ @property (atomic, copy) NSString *label;
+ - (NSArray *)copyLiveBindings;
+@@ -1021,15 +1025,20 @@
+     CompiledFunctionCache() {
+         if(!store_.available())return;
+         const auto context=archiveContext();
+-        for(bool temporary:{false,true}) {
+-            NSString *directory=temporary?NSTemporaryDirectory():nil;
+-            NSURL *base=temporary?(directory.length?[NSURL fileURLWithPath:directory isDirectory:YES]:nil):
+-                [NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
++        NSString *scope=NSBundle.mainBundle.bundleIdentifier;
++        if(!scope.length)scope=NSProcessInfo.processInfo.processName;
++        NSURL *caches=[NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
++        NSString *tmpDir=NSTemporaryDirectory();
++        NSURL *candidates[3]={
++            caches,
++            tmpDir.length?[NSURL fileURLWithPath:tmpDir isDirectory:YES]:nil,
++            [NSURL fileURLWithPath:@"/private/var/tmp" isDirectory:YES]
++        };
++        for(unsigned idx=0;idx<3;++idx) {
++            bool temporary=(idx>0);
++            NSURL *base=candidates[idx];
+             if(!base.isFileURL)continue;
+-            // Match the native Metal caller's bundle scope, but keep our own
+-            // namespace. Daemons may only write their scoped temporary path.
+-            NSString *bundle=NSBundle.mainBundle.bundleIdentifier;
+-            if(!temporary && bundle.length)base=[base URLByAppendingPathComponent:bundle isDirectory:YES];
++            if(scope.length)base=[base URLByAppendingPathComponent:scope isDirectory:YES];
+             NSURL *folder=[base URLByAppendingPathComponent:@"org.darwin.QcomMTL/corefs" isDirectory:YES];
+             if(![NSFileManager.defaultManager createDirectoryAtURL:folder withIntermediateDirectories:YES attributes:nil error:nullptr])continue;
+             // CoreFSCache locks each backing store across processes. As in
+@@ -1417,7 +1426,9 @@
+ }
+ - (BOOL)qcomSetGMEMEnabled:(BOOL)enabled {
+     if(!_metalDiagnosticsEnabled || !_gmemSupported)return NO;
+-    __atomic_store_n(&_gmem,enabled,__ATOMIC_RELAXED);return YES;
++    __atomic_store_n(&_gmem,enabled,__ATOMIC_RELAXED);
++    __atomic_store_n(&_gmemForced,YES,__ATOMIC_RELAXED);
++    return YES;
+ }
+ - (uint64_t)qcomGMEMPasses {return __atomic_load_n(&_gmemPasses,__ATOMIC_RELAXED);}
+ - (instancetype)init { return [self initWithService:0 error:nullptr]; }
+@@ -1470,11 +1481,12 @@
+     _jit=caps.jit==GPU::JIT::Version && caps.maxShmem>=GPU::JIT::UploadChunkBytes;
+     _batchShaders=caps.batch==GPU::Native::BatchCommandVersion;
+     _mixedBatchShaders=_batchShaders && (caps.flags&GPU::MetalCapabilities::MixedBatch);
+-    _gmemSupported=caps.flags&GPU::MetalCapabilities::GMEM;
+-    // Tiled replay is correct, but without VSC binning the measured Hello
+-    // pass costs more than BYPASS. Keep GMEM available for diagnostics until
+-    // the geometry replay cost is addressed.
++    _gmemSupported=(caps.flags&GPU::MetalCapabilities::GMEM)!=0;
++    _gmemRMW=_gmemSupported && ((caps.flags&GPU::MetalCapabilities::GMEMRMW)!=0);
++    _gmemSelective=_gmemSupported && ((caps.flags&GPU::MetalCapabilities::GMEMSelective)!=0);
++    // Keep _gmem=NO by default so explicit qcomSetGMEMEnabled: overrides selective routing cleanly.
+     _gmem=NO;
++    _gmemForced=NO;
+     _pipelinedAdmission=caps.flags&GPU::MetalCapabilities::Pipeline;
+     _completionNotifications=caps.flags&GPU::MetalCapabilities::Notifications;
+     _surfaceFences=caps.flags&GPU::MetalCapabilities::SurfaceFences;
+@@ -2378,7 +2390,7 @@
+     _bytesPerPixel=color?GPU::Shader::formatBytes(nativeColorFormat(d.pixelFormat)):d.pixelFormat==MTLPixelFormatStencil8?1:4;
+     _type=d.textureType;_layers=d.arrayLength;_samples=d.sampleCount;_bytesPerPixel*=_samples;
+     const auto nativeFormat=nativeColorFormat(d.pixelFormat);
+-    NSUInteger alignment=(_samples>1 || _levels>1 || GPU::Shader::compressedFormat(nativeFormat))?64*_bytesPerPixel:64;
++    NSUInteger alignment=(_samples>1 || _levels>1 || GPU::Shader::compressedFormat(nativeFormat) || (color && (d.usage&MTLTextureUsageRenderTarget)))?64*_bytesPerPixel:64;
+     _pitch = (GPU::Shader::formatBlocks(uint32_t(_width),nativeFormat) * _bytesPerPixel + alignment-1) & ~(alignment-1);
+     _stencilPitch = combined ? (_width*_samples+64*_samples-1)&~NSUInteger(64*_samples-1) : d.pixelFormat==MTLPixelFormatStencil8 ? _pitch : 0;
+     _stencilOffset = combined ? _pitch*_height : 0;
+@@ -3309,7 +3321,8 @@
+     if (!program) return false;
+     dispatch={};
+     dispatch.registry=GPUPrograms::Registry;dispatch.version=GPU::Shader::Version;dispatch.program=program->id;
+-    uint32_t local=plan.threads>GPU::Shader::MaxComputeGroups*64?128:64;
++    uint32_t local=64;
++    while(local<GPU::Shader::MaxComputeThreads && plan.threads>uint64_t(GPU::Shader::MaxComputeGroups)*local)local*=2;
+     dispatch.groups[0]=(plan.threads+local-1)/local;dispatch.groups[1]=dispatch.groups[2]=1;
+     dispatch.local[0]=local;dispatch.local[1]=dispatch.local[2]=1;
+     dispatch.grid[0]=plan.threads;dispatch.grid[1]=dispatch.grid[2]=1;
+@@ -3319,6 +3332,9 @@
+     return true;
+ }
+ 
++static constexpr uint32_t MaxPipelinedQueueJobs = 4;
++static constexpr NSUInteger MaxCommandBufferOperations = 2048;
++
+ @implementation QcomMTLCommandQueue
+ + (Protocol *)metalProtocol { return @protocol(MTLCommandQueue); }
+ - (instancetype)initWithDevice:(QcomMTLDevice *)device capacity:(NSUInteger)capacity {
+@@ -3580,6 +3596,20 @@
+     for(QcomMTLCommandBuffer *buffer in buffers)[buffer wake];
+ }
+ - (void)abandon { [_orderLock lock]; [self pump]; [_orderLock unlock]; }
++- (void)recordFailedToken:(uint64_t)token {
++    if(!token)return;
++    _failedTokens[_failedTokenCursor%64]=token;
++    ++_failedTokenCursor;
++}
++- (BOOL)hasFailedTokenInRange:(uint64_t)first last:(uint64_t)last {
++    if(!first || last<first)return NO;
++    const uint32_t count=_failedTokenCursor<64?_failedTokenCursor:64;
++    for(uint32_t i=0;i<count;++i) {
++        const uint64_t t=_failedTokens[i];
++        if(t>=first && t<=last)return YES;
++    }
++    return NO;
++}
+ - (void)failNative:(kern_return_t)status {
+     if(!_completionError)_completionError=status?status:kIOReturnIOError;
+     if(!_owner->_submissionError)_owner->_submissionError=_completionError;
+@@ -3620,13 +3650,23 @@
+         // every event would create another timer and keep the queue alive.
+         if(watchdog)_pollScheduled=NO;
+         else ++_eventWakeups;
+-        uint32_t before=_completions.pending();
++        uint32_t before=_completions.pending(),failedCount=0;
++        uint64_t failedBatch[GPU::MaxJobs]{};
+         auto status=_completionError;
+-        if(!status)status=_owner->_connection.pollCompletions(_notifications,_completions);
++        if(!status)status=_owner->_connection.pollQueueCompletions(_notifications,_completions,failedBatch,GPU::MaxJobs,failedCount);
+         const auto retired=before-_completions.pending();
+         const auto now=nativeCompletionClock();
+         if(retired>_owner->_nativeJobs)status=kIOReturnIOError;
+         else _owner->_nativeJobs-=retired;
++        for(uint32_t f=0;f<failedCount;++f) {
++            const uint64_t badToken=failedBatch[f];
++            [self recordFailedToken:badToken];
++            for(NSUInteger i=_fenceUpdates.count;i;--i) {
++                QcomMTLFencePoint *pt=_fenceUpdates[i-1];
++                [pt->_lock lock];const uint64_t end=pt->_point.token();[pt->_lock unlock];
++                if(end==badToken){[pt finish:kIOReturnIOError queue:0 token:0];[_fenceUpdates removeObjectAtIndex:i-1];}
++            }
++        }
+         _retiredToken=_completions.retired();
+         for(NSUInteger i=_fenceUpdates.count;i;--i)
+             if([_fenceUpdates[i-1] retireThrough:_retiredToken])[_fenceUpdates removeObjectAtIndex:i-1];
+@@ -3660,6 +3700,9 @@
+         [buffer->_condition lock];buffer->_blocked=YES;[buffer->_condition unlock];
+         [_owner->_nativeWaiters addObject:buffer];return kIOReturnNotReady;
+     }
++    if(!all && buffer && buffer->_firstSubmittedToken &&
++        [self hasFailedTokenInRange:buffer->_firstSubmittedToken last:buffer->_lastSubmittedToken])
++        return kIOReturnIOError;
+     return KERN_SUCCESS;
+ }
+ - (kern_return_t)admitNative {
+@@ -3670,7 +3713,7 @@
+     // starts, let its passes enter the native queue together: throttling each
+     // small clear/draw separately makes one compositor frame repeatedly wait
+     // behind unrelated producers. The kernel's normal job limit still applies.
+-    if(_owner->_pipelinedAdmission && _completions.pending() && !_executing.nativeAdmitted)
++    if(_owner->_pipelinedAdmission && _completions.pending()>=MaxPipelinedQueueJobs && !_executing.nativeAdmitted)
+         return kern_return_t(GPU::Native::AdmissionDeferredStatus);
+     if(_completions.full() || _owner->_nativeJobs>=GPU::MaxJobs)
+         return _owner->_pipelinedAdmission?kern_return_t(GPU::Native::AdmissionDeferredStatus):kIOReturnNotReady;
+@@ -3684,7 +3727,7 @@
+     [_owner->_nativeWaiters addObject:buffer];
+     if(!_retryScheduled) {
+         _retryScheduled=YES;
+-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,2*NSEC_PER_MSEC),dispatch_get_global_queue(QOS_CLASS_DEFAULT,0),^{@autoreleasepool {
++        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,1*NSEC_PER_MSEC),dispatch_get_global_queue(QOS_CLASS_DEFAULT,0),^{@autoreleasepool {
+             [_owner->_transportLock lock];_retryScheduled=NO;
+             NSArray *wakeups=_owner->_nativeWaiters.allObjects;[_owner->_nativeWaiters removeAllObjects];
+             [_owner->_transportLock unlock];
+@@ -3703,12 +3746,20 @@
+     uint64_t endToken=_token+1;
+     status=connection.submit((uint32_t)_queue.id,_shmem.id,_token,endToken);
+     if(uint32_t(status)==GPU::Native::AdmissionDeferredStatus)return status;
+-    if(!status && !_completions.admit(_token,endToken))status=kIOReturnIOError;
++    const bool notifiedFailure=(uint32_t(status)==GPU::Native::SubmissionNotifiedErrorStatus);
++    bool fatal=(status==kIOReturnOffline || status==kIOReturnNotOpen || status==kIOReturnNotAttached);
++    if((!status || notifiedFailure) && !_completions.admit(_token,endToken)){status=kIOReturnIOError;fatal=true;}
+     _token+=2;
+-    if(status){[self failNative:status];[self armRetirement];return status;}
++    if(notifiedFailure && !fatal) {
++        if(_completions.pending()==1)_nativeProgress=nativeCompletionClock();
++        _admissionPressureSince=0;++_owner->_nativeJobs;
++        [_executing markNativeAdmittedWithToken:endToken];
++        [self armRetirement];return kIOReturnIOError;
++    }
++    if(status){if(fatal)[self failNative:status];[self armRetirement];return status;}
+     if(_completions.pending()==1)_nativeProgress=nativeCompletionClock();
+     _admissionPressureSince=0;++_owner->_nativeJobs;
+-    [_executing markNativeAdmitted];
++    [_executing markNativeAdmittedWithToken:endToken];
+     [self armRetirement];return KERN_SUCCESS;
+ }
+ - (kern_return_t)submitBlit:(const GPU::Blit::ComputePlan &)plan source:(QcomMTLBuffer *)source destination:(QcomMTLBuffer *)destination {
+@@ -3822,11 +3873,17 @@
+     publishCPU();uint64_t endToken=_token+1;
+     status=connection.submit(uint32_t(_queue.id),_shmem.id,_token,endToken);
+     if(uint32_t(status)==GPU::Native::AdmissionDeferredStatus)return status;
+-    if(!status && !_completions.admit(_token,endToken))status=kIOReturnIOError;
++    const bool notifiedFailure=(uint32_t(status)==GPU::Native::SubmissionNotifiedErrorStatus);
++    bool fatal=(status==kIOReturnOffline || status==kIOReturnNotOpen || status==kIOReturnNotAttached);
++    if((!status || notifiedFailure) && !_completions.admit(_token,endToken)){status=kIOReturnIOError;fatal=true;}
+     _token+=2;
+-    if(status){[self failNative:status];[self armRetirement];return status;}
++    if(notifiedFailure && !fatal) {
++        if(_completions.pending()==1)_nativeProgress=nativeCompletionClock();
++        _admissionPressureSince=0;++_owner->_nativeJobs;[_executing markNativeAdmittedWithToken:endToken];[self armRetirement];return kIOReturnIOError;
++    }
++    if(status){if(fatal)[self failNative:status];[self armRetirement];return status;}
+     if(_completions.pending()==1)_nativeProgress=nativeCompletionClock();
+-    _admissionPressureSince=0;++_owner->_nativeJobs;[_executing markNativeAdmitted];[self armRetirement];return KERN_SUCCESS;
++    _admissionPressureSince=0;++_owner->_nativeJobs;[_executing markNativeAdmittedWithToken:endToken];[self armRetirement];return KERN_SUCCESS;
+ }
+ - (kern_return_t)submitShaderBatch:(NSArray<QcomMTLOperation *> *)operations {
+     NSData *passData=operations.firstObject.renderPass;
+@@ -3850,11 +3907,17 @@
+     status=_owner->_connection.submit(uint32_t(_queue.id),_shmem.id,_token,endToken);
+     if(!status && pass)__atomic_add_fetch(&_owner->_gmemPasses,1,__ATOMIC_RELAXED);
+     if(uint32_t(status)==GPU::Native::AdmissionDeferredStatus)return status;
+-    if(!status && !_completions.admit(_token,endToken))status=kIOReturnIOError;
++    const bool notifiedFailure=(uint32_t(status)==GPU::Native::SubmissionNotifiedErrorStatus);
++    bool fatal=(status==kIOReturnOffline || status==kIOReturnNotOpen || status==kIOReturnNotAttached);
++    if((!status || notifiedFailure) && !_completions.admit(_token,endToken)){status=kIOReturnIOError;fatal=true;}
+     _token+=2;
+-    if(status){[self failNative:status];[self armRetirement];return status;}
++    if(notifiedFailure && !fatal) {
++        if(_completions.pending()==1)_nativeProgress=nativeCompletionClock();
++        _admissionPressureSince=0;++_owner->_nativeJobs;[_executing markNativeAdmittedWithToken:endToken];[self armRetirement];return kIOReturnIOError;
++    }
++    if(status){if(fatal)[self failNative:status];[self armRetirement];return status;}
+     if(_completions.pending()==1)_nativeProgress=nativeCompletionClock();
+-    _admissionPressureSince=0;++_owner->_nativeJobs;[_executing markNativeAdmitted];[self armRetirement];return KERN_SUCCESS;
++    _admissionPressureSince=0;++_owner->_nativeJobs;[_executing markNativeAdmittedWithToken:endToken];[self armRetirement];return KERN_SUCCESS;
+ }
+ @end
+ 
+@@ -3897,7 +3960,7 @@
+         [NSException raise:NSInvalidArgumentException format:@"Responsible task IDs require an uncommitted command buffer without an active encoder"];
+         return;
+     }
+-    if(count>GPU::Native::MaxResponsibleTaskIDs || _operations.count>=256) {
++    if(count>GPU::Native::MaxResponsibleTaskIDs || _operations.count>=MaxCommandBufferOperations) {
+         if(!_error)_error=failure(@"Responsible task metadata exceeds the native command limit",MTLCommandBufferErrorOutOfMemory);
+     } else if(!_error) {
+         auto operation=[QcomMTLOperation new];
+@@ -3976,7 +4039,7 @@
+     if (_status >= MTLCommandBufferStatusCommitted || !_encoderActive) {
+         [_condition unlock]; [NSException raise:NSInvalidArgumentException format:@"Command buffer is no longer encoding"]; return;
+     }
+-    if (_operations.count >= 256) { if (!_error) _error = failure(@"Metal bring-up command limit exceeded", MTLCommandBufferErrorOutOfMemory); }
++    if (_operations.count >= MaxCommandBufferOperations) { if (!_error) _error = failure(@"Metal bring-up command limit exceeded", MTLCommandBufferErrorOutOfMemory); }
+     else if(!_error){
+         // Keep this decision in the immutable encoded stream, before borrowed
+         // references are converted. Only real drawable destinations qualify.
+@@ -4135,7 +4198,7 @@
+     BOOL local=[event isKindOfClass:[QcomMTLEvent class]] && event.device==self.device;
+     BOOL shared=[event conformsToProtocol:@protocol(MTLSharedEvent)] && !event.device &&
+         [event respondsToSelector:@selector(waitUntilSignaledValue:timeoutMS:)];
+-    if ((!local && !shared) || _encoderActive || _operations.count>=256) {
++    if ((!local && !shared) || _encoderActive || _operations.count>=MaxCommandBufferOperations) {
+         if(!_error)_error=failure(@"Invalid event, active encoder or command limit",MTLCommandBufferErrorInvalidResource);
+     } else if (!_error) {
+         auto operation=[QcomMTLOperation new];operation.event=event;operation.eventValue=value;operation.signalEvent=signal;
+@@ -4228,7 +4291,12 @@
+     [_condition unlock];
+ }
+ - (BOOL)nativeAdmitted {[_condition lock];BOOL admitted=_nativeAdmitted;[_condition unlock];return admitted;}
+-- (void)markNativeAdmitted {[_condition lock];_nativeAdmitted=YES;[_condition broadcast];[_condition unlock];}
++- (void)markNativeAdmittedWithToken:(uint64_t)endToken {
++    [_condition lock];
++    if(!_firstSubmittedToken)_firstSubmittedToken=endToken;
++    if(endToken>_lastSubmittedToken)_lastSubmittedToken=endToken;
++    _nativeAdmitted=YES;[_condition broadcast];[_condition unlock];
++}
+ - (BOOL)run {
+     MetalTimingScope timing(_queue->_owner,GPU::MetalTiming::QueueRun,_timingIdentity);
+     if(self.status>=MTLCommandBufferStatusCompleted)return YES;
+@@ -4252,6 +4320,9 @@
+                 _queue->_markerOnly=NO;
+             }
+             while(!status && _nextOperation<_operations.count) {
++                if(_firstSubmittedToken && [_queue hasFailedTokenInRange:_firstSubmittedToken last:_lastSubmittedToken]) {
++                    status=kIOReturnIOError;break;
++                }
+                 QcomMTLOperation *operation=_operations[_nextOperation];
+                 BOOL valid=NO;NSArray *live=[operation copyLiveResourcesWithValidity:&valid];[cpuResources addObjectsFromArray:live];
+                 if(!valid){status=kIOReturnBadArgument;break;}
+@@ -4945,7 +5016,12 @@
+     }
+     clearValues[QGPU_COLOR_TARGET_COUNT+1]=(d.stencilAttachment.clearStencil&255)*0x01010101u;
+     _renderPass.registry=GPUPrograms::Registry;_renderPass.width=uint32_t(_width);_renderPass.height=uint32_t(_height);
+-    _gmemCandidate=__atomic_load_n(&((QcomMTLDevice *)self.device)->_gmem,__ATOMIC_RELAXED) && !_depth.get() && !_stencil.get() && _samples==1;
++    auto *mtlDevice=(QcomMTLDevice *)self.device;
++    const bool gmemForced=__atomic_load_n(&mtlDevice->_gmemForced,__ATOMIC_RELAXED);
++    const bool gmemActive=gmemForced?__atomic_load_n(&mtlDevice->_gmem,__ATOMIC_RELAXED):mtlDevice->_gmemSelective;
++    _gmemForcedPass=gmemForced && gmemActive;
++    _gmemCandidate=gmemActive && !_depth.get() && !_stencil.get() && _samples==1;
++    _renderPass.paddingOwnedMask=0;
+     for(unsigned i=0;i<QGPU_COLOR_TARGET_COUNT;++i)if(planes[i]) {
+         auto &a=_renderPass.colors[i];a.texture=_attachments[i];_renderPass.colorMask|=1u<<i;
+         a.load=uint32_t(attachments[i].loadAction);a.store=uint32_t(attachments[i].storeAction);
+@@ -4955,6 +5031,13 @@
+             if(GPU::Shader::bgraFormat(a.texture.format))
+                 a.clear[0]=(a.clear[0]&0xff00ff00)|((a.clear[0]&255)<<16)|((a.clear[0]>>16)&255);
+         }
++        auto *tex=planes[i];
++        const uint32_t cpp=GPU::Shader::formatBytes(a.texture.format);
++        if(cpp && !tex->_parent && !tex->_bufferBacked && !tex->_memoryless && tex.iosurface!=nil &&
++           a.texture.offset==0 && _width==tex->_width && _height==tex->_height &&
++           a.texture.pitch>=((uint32_t(_width)+31u)&~31u)*cpp &&
++           tex->_backing && tex->_backing.length>=uint64_t(a.texture.pitch)*uint64_t(_height))
++            _renderPass.paddingOwnedMask|=1u<<i;
+         if(_resolveTargets[i].get())_gmemCandidate=NO;
+     }
+     _gmemCandidate&=GPU::RenderPass::valid(_renderPass);
+@@ -5032,24 +5115,57 @@
+     if(!_gmemCandidate)return;
+     [_buffer->_condition lock];
+     const NSUInteger end=_buffer->_operations.count;
++    const NSUInteger drawCount=end>_passDrawStart?(end-_passDrawStart):0;
+     GPU::RenderPass::TileLayout tiles;
+-    bool eligible=!_buffer->_error && end>_passDrawStart && GPU::RenderPass::tileLayout(_renderPass,tiles) &&
+-        GPU::RenderPass::rootWords(_renderPass,tiles,uint32_t(end-_passDrawStart))<=16384;
++    // Check rootWords against the guaranteed 1-IB-per-tile fallback (QcomGPUNative falls back
++    // cleanly from encodeCulled to tiles.encode if per-draw tile culling exceeds IBDwords).
++    const uint32_t rootChildReserve=uint32_t(drawCount<8u?8u:drawCount);
++    bool eligible=!_buffer->_error && drawCount>0 && GPU::RenderPass::tileLayout(_renderPass,tiles) &&
++        GPU::RenderPass::rootWords(_renderPass,tiles,rootChildReserve)<=16384;
+     bool attachmentReads=false;
++    bool readOnlyFbReads=false;
++    NSUInteger rmwDraws=0;
+     GPU::MetalBatch::Plan plan(GPU::Native::MaxShmemBytes,GPU::Native::MaxResponsibleTaskIDs,GPU::Native::RenderPassCommandVersion);
+     for(NSUInteger i=_passDrawStart;eligible && i<end;++i) {
+         auto op=_buffer->_operations[i];
+-        attachmentReads|=op.framebufferReads;
++        if(op.framebufferReads) {
++            attachmentReads=true;
++            if(op.framebufferRMW)++rmwDraws;
++            else readOnlyFbReads=true;
++        }
+         eligible=op.gmemEligible && op.shaderOpcode==GPU::ShaderDraw && !op.event && !op.fence && !op.barrier && !op.responsibleTaskIDs &&
+             op.shaderPayload.length==sizeof(GPU::Shader::Draw) &&
+             GPU::RenderPass::drawMatches(_renderPass,*static_cast<const GPU::Shader::Draw *>(op.shaderPayload.bytes)) &&
+             plan.append(op.shaderOpcode,op.shaderPayload.bytes,op.shaderPayload.length);
+     }
+-    // Attachment consumers reuse the producer's on-chip plane. Ordinary
+-    // sysmem passes keep their established path until they need that reuse.
+-    if(eligible && attachmentReads) {
++    bool admit=false;
++    if(eligible) {
++        if(_gmemForcedPass) {
++            // Preserve exact legacy diagnostic contract (e.g. metalctl gmem-test).
++            admit=attachmentReads;
++        } else {
++            // Selective GMEM policy (ro174): keep read-only framebuffer fetch and Clear+RMW,
++            // require >=2 RMW on large (>=512x512) Load passes, and raise non-RMW Clear threshold
++            // to >=12 draws (with zero-storeEdge direct resolve) or >=16 draws otherwise.
++            bool anyClearLoad=false;
++            for(unsigned c=0;c<QGPU_COLOR_TARGET_COUNT;++c) {
++                if((_renderPass.colorMask&(1u<<c)) && _renderPass.colors[c].load==GPU::RenderPass::Clear) {
++                    anyClearLoad=true;break;
++                }
++            }
++            const bool largeTarget=(uint64_t(_width)*uint64_t(_height))>=(512ull*512ull);
++            const bool fastEdge=(_renderPass.colorMask!=0) &&
++                ((_renderPass.paddingOwnedMask&_renderPass.colorMask)==_renderPass.colorMask);
++            const NSUInteger rmwLoadMin=largeTarget?2u:1u;
++            const NSUInteger clearDrawMin=fastEdge?12u:16u;
++            admit=readOnlyFbReads || (anyClearLoad && rmwDraws>=1) ||
++                (!anyClearLoad && rmwDraws>=rmwLoadMin) ||
++                (anyClearLoad && drawCount>=clearDrawMin);
++        }
++    }
++    if(admit) {
+         auto first=_buffer->_operations[_passDrawStart];
+-        first.renderPass=[NSData dataWithBytes:&_renderPass length:sizeof(_renderPass)];first.renderPassDraws=end-_passDrawStart;
++        first.renderPass=[NSData dataWithBytes:&_renderPass length:sizeof(_renderPass)];first.renderPassDraws=drawCount;
+         // Draws keep their original retained/borrowed resource ownership.
+         // Clear operations are replaced only after the complete pass qualifies.
+         [_buffer->_operations removeObjectsInRange:NSMakeRange(_passStart,_passDrawStart-_passStart)];
+@@ -5384,7 +5500,15 @@
+     draw.scissor[2] = (uint32_t)(right-left); draw.scissor[3] = (uint32_t)(bottom-top);
+     NSMutableArray *retained = [NSMutableArray arrayWithObject:_pipeline.get()];
+     for(unsigned i=0;i<QGPU_COLOR_TARGET_COUNT;++i)if(_targets[i].get())[retained addObject:_targets[i].get()];if (_depth.get()) [retained addObject:_depth.get()];if (_stencil.get()) [retained addObject:_stencil.get()];
+-    if (indices) [retained addObject:indices];
++    if (indices) {
++        [retained addObject:indices];
++        if (_gmemCandidate) {
++            auto *idxBuf=(QcomMTLBuffer *)indices;
++            for(unsigned i=0;i<QGPU_COLOR_TARGET_COUNT;++i)if(auto *t=_targets[i].get()) {
++                if(t->_backing==idxBuf || t->_backing->_resource.id==idxBuf->_resource.id){_gmemCandidate=NO;break;}
++            }
++        }
++    }
+     const auto *vertex = _pipeline.get()->_vertex->_program;uint32_t fetchBindings=0;
+     if (!GPU::Shader::vertexLayout(*vertex,draw,fetchBindings)) { [_buffer fail:failure(@"Invalid vertex layout")];return; }
+     for (NSUInteger i = 0; i < GPU::Shader::MaxBindings; ++i) if ((vertex->bufferMask|fetchBindings) & (1u<<i)) {
+@@ -5416,6 +5540,7 @@
+     for(unsigned i=0;i<QGPU_COLOR_TARGET_COUNT;++i){attachmentTextures[i]=_targets[i].get();attachmentPlanes[i]=GPU::Shader::colorTarget(draw,i);}
+     attachmentTextures[QGPU_COLOR_TARGET_COUNT]=_depth.get();attachmentTextures[QGPU_COLOR_TARGET_COUNT+1]=_stencil.get();
+     attachmentPlanes[QGPU_COLOR_TARGET_COUNT]=draw.depth;attachmentPlanes[QGPU_COLOR_TARGET_COUNT+1]=draw.stencil;
++    NSMutableDictionary<NSValue *,QcomMTLBuffer *> *feedbackSnapshots=nil;
+     for(unsigned stage=0;stage<2;++stage) {
+         const auto *program=programs[stage];
+         for(unsigned slot=0;slot<QGPU_STAGE_SAMPLER_COUNT;++slot)if(program->samplerMask&(1u<<slot)) {
+@@ -5431,12 +5556,40 @@
+                 [_buffer fail:failure(@"Graphics texture usage excludes shader reads",MTLCommandBufferErrorInvalidResource)];return;
+             }
+             texturePlanes[stage][slot]=[texture nativeTexture];[retained addObject:texture];
+-            // Native admission repeats feedback checks against pinned pages.
++            // AGX restarts the render pass at a fragment memory barrier. Our
++            // sysmem path already retires draws in order, but sampling the
++            // attachment while writing it would still race within this draw.
++            // Read an ordered GPU snapshot; keep native alias checks intact.
++            bool feedback=false;
+             for(unsigned i=0;i<attachmentCount;++i)if(attachmentTextures[i] && (GPU::Shader::graphicsReadMask(*program)&(1u<<slot))) {
+                 auto *sampled=texture->_backing,*backing=attachmentTextures[i]->_backing;
+                 bool alias=sampled==backing || sampled->_resource.id==backing->_resource.id || (sampled->_surface && backing->_surface && IOSurfaceGetID(sampled->_surface)==IOSurfaceGetID(backing->_surface));
+                 auto a=texturePlanes[stage][slot],b=attachmentPlanes[i];a.resource=b.resource=1;
+-                if(alias && GPU::Shader::overlap(a,b)){[_buffer fail:failure(@"Render-target feedback")];return;}
++                feedback|=alias && GPU::Shader::overlap(a,b);
++            }
++            if(feedback) {
++                if(!feedbackSnapshots)feedbackSnapshots=[NSMutableDictionary new];
++                NSValue *key=[NSValue valueWithPointer:(__bridge const void *)texture];
++                QcomMTLBuffer *snapshot=feedbackSnapshots[key];
++                if(!snapshot) {
++                    const auto source=texturePlanes[stage][slot];uint64_t bytes=0;
++                    if(!GPU::Shader::textureBytes(source,bytes) || !bytes || source.offset<texture->_backing->_nativeOffset ||
++                        !validRange(texture->_backing.length,source.offset-texture->_backing->_nativeOffset,bytes)) {
++                        [_buffer fail:failure(@"Invalid render feedback snapshot range",MTLCommandBufferErrorInvalidResource)];return;
++                    }
++                    snapshot=[[QcomMTLBuffer alloc] initWithDevice:(QcomMTLDevice *)self.device length:NSUInteger(bytes)
++                        options:MTLResourceStorageModePrivate];
++                    if(!snapshot){[_buffer fail:failure(@"Render feedback snapshot allocation failed",MTLCommandBufferErrorOutOfMemory)];return;}
++                    // Internal allocations also belong to unretained command
++                    // buffers until their actual GPU completion.
++                    [_buffer retainInternalResource:snapshot];feedbackSnapshots[key]=snapshot;
++                    auto copy=[QcomMTLOperation new];copy.source=texture->_backing;copy.destination=snapshot;
++                    copy.sourceOffset=source.offset;copy.bytes=NSUInteger(bytes);copy.rows=1;
++                    copy.sourceStride=copy.destinationStride=NSUInteger(bytes);copy.resources=@[texture,snapshot];
++                    [_buffer record:copy];_gmemCandidate=NO;
++                }
++                texturePlanes[stage][slot].resource=snapshot->_resource.id;
++                texturePlanes[stage][slot].offset=0;[retained addObject:snapshot];
+             }
+         }
+         if(!GPU::Shader::graphicsTextures(*program,texturePlanes[stage],samplerStates[stage])) {
+@@ -5445,8 +5598,22 @@
+     }
+     QcomMTLOperation *operation = [QcomMTLOperation new]; operation.shaderOpcode = GPU::ShaderDraw;
+     operation.shaderBufferWrites=(vertex->writeMask|fragment->writeMask)!=0;
+-    operation.gmemEligible=GPU::RenderPass::programsEligible(*vertex,*fragment);
++    const bool allowRMW=((QcomMTLDevice *)self.device)->_gmemRMW;
++    const bool isRMW=(fragment->framebufferMask&fragment->colorMask)!=0;
++    bool gmemDrawOK=GPU::RenderPass::programsEligible(*vertex,*fragment,allowRMW);
++    if(gmemDrawOK && isRMW) {
++        // Exact match with AdrenoPipeline.h::framebufferInplaceEligible(d, fs)
++        const bool singleTarget0=(GPU::Shader::colorTargetMask(draw)==1u);
++        const bool primOK=(draw.primitive==1u || draw.primitive==3u || draw.primitive==4u);
++        const bool fmtOK=(draw.target.format==GPU::Shader::RGBA8 || draw.target.format==GPU::Shader::BGRA8 ||
++                          draw.target.format==GPU::Shader::RGBA8SRGB || draw.target.format==GPU::Shader::BGRA8SRGB);
++        gmemDrawOK=singleTarget0 && primOK && fmtOK &&
++            draw.rasterSamples<=1u && draw.target.samples<=1u &&
++            !(fragment->sampleFlags&QGPU_SAMPLE_MSAA);
++    }
++    operation.gmemEligible=gmemDrawOK;
+     operation.framebufferReads=fragment->framebufferMask!=0;
++    operation.framebufferRMW=isRMW;
+     operation.shaderPayload = [NSData dataWithBytes:&draw length:sizeof(draw)]; operation.resources = retained;
+     [_buffer record:operation];
+ }

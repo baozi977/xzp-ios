@@ -705,7 +705,7 @@ static void m2_run(__unused thread_call_param_t a,__unused thread_call_param_t b
  if(hash!=m2_layout.File[0].ProofFnv){error=EIO;goto done;}
  printf("M2B3_FIXTURE_PASS fnv=%llx\n",hash);
  for(unsigned i=0;i<sizeof(m2_checks)/sizeof(m2_checks[0]);i++){
-  const M2_CHECK *c=&m2_checks[i];error=SonyExtentRead(&m2_layout,1,c->offset,buffer,c->bytes,m2_read);if(error)goto done;
+  const M2_CHECK *c=&m2_checks[i];if(!c->bytes)continue;error=SonyExtentRead(&m2_layout,1,c->offset,buffer,c->bytes,m2_read);if(error)goto done;
   hash=0xcbf29ce484222325ULL;for(uint64_t j=0;j<c->bytes;j++){hash^=buffer[j];hash*=0x100000001b3ULL;}
   if(hash!=c->fnv){printf("M2B3_MISMATCH index=%u offset=%llu got=%llx expected=%llx\n",i,c->offset,hash,c->fnv);error=EIO;goto done;}
  }

@@ -1,0 +1,121 @@
+diff --git a/osfmk/arm64/start.s b/osfmk/arm64/start.s
+--- a/osfmk/arm64/start.s
++++ b/osfmk/arm64/start.s
+@@ -243,40 +243,71 @@
+ 	.global	EXT(LowExceptionVectorBase)
+ LEXT(LowExceptionVectorBase)
+ 	/* EL1 SP 0 */
+-	b		.
++	b		Lsony_m1_early_exception
+ 	.align	7
+-	b		.
++	b		Lsony_m1_early_exception
+ 	.align	7
+-	b		.
++	b		Lsony_m1_early_exception
+ 	.align	7
+-	b		.
++	b		Lsony_m1_early_exception
+ 	/* EL1 SP1 */
+ 	.align	7
+-	b		.
++	b		Lsony_m1_early_exception
+ 	.align	7
+-	b		.
++	b		Lsony_m1_early_exception
+ 	.align	7
+-	b		.
++	b		Lsony_m1_early_exception
+ 	.align	7
+-	b		.
++	b		Lsony_m1_early_exception
+ 	/* EL0 64 */
+ 	.align	7
+-	b		.
++	b		Lsony_m1_early_exception
+ 	.align	7
+-	b		.
++	b		Lsony_m1_early_exception
+ 	.align	7
+-	b		.
++	b		Lsony_m1_early_exception
+ 	.align	7
+-	b		.
++	b		Lsony_m1_early_exception
+ 	/* EL0 32 */
+ 	.align	7
+-	b		.
++	b		Lsony_m1_early_exception
+ 	.align	7
+-	b		.
++	b		Lsony_m1_early_exception
+ 	.align	7
+-	b		.
++	b		Lsony_m1_early_exception
+ 	.align	7
+-	b		.
++	b		Lsony_m1_early_exception
++
++    .align 3
++Lsony_m1_early_exception:
++    mov x6,lr
++    mov x7,sp
++    mrs x3,ESR_EL1
++    mrs x4,ELR_EL1
++    mrs x5,FAR_EL1
++    adrp x0,EXT(xzpios_m1_log)@page
++    add x0,x0,EXT(xzpios_m1_log)@pageoff
++    adrp x1,EXT(xzpios_m1_log_len)@page
++    add x1,x1,EXT(xzpios_m1_log_len)@pageoff
++    ldr w1,[x1]
++    mov x9,x0
++    add x10,x0,x1
++1:
++    dc cvac,x9
++    add x9,x9,#64
++    cmp x9,x10
++    b.lo 1b
++    dsb sy
++    mov x2,#1
++    mrs x9,SCTLR_EL1
++    bic x9,x9,#1
++    msr SCTLR_EL1,x9
++    isb
++    adrp x9,EXT(xzpios_m1_slot)@page
++    add x9,x9,EXT(xzpios_m1_slot)@pageoff
++    ldr x9,[x9,#8]
++    cbz x9,.
++    br x9
+ 	.align 12, 0
+ 
+ #if defined(KERNEL_INTEGRITY_KTRR) || defined(KERNEL_INTEGRITY_CTRR)
+@@ -467,28 +498,7 @@
+ 	.globl EXT(start_first_cpu)
+ LEXT(start_first_cpu)
+ 
+-#if defined(ARM64_BOARD_CONFIG_SDM835)
+-    // No stack or C runtime is available yet; preserve x0 (boot_args).
+-    adr x9, Lsdm835_entry_message
+-    mov x10, #0x0000
+-    movk x10, #0x0c1b, lsl #16
+-Lsdm835_entry_next:
+-    ldrb w11, [x9], #1
+-    cbz w11, Lsdm835_entry_done
+-Lsdm835_entry_wait:
+-    ldr w12, [x10, #8]
+-    tbz w12, #3, Lsdm835_entry_wait
+-    mov w12, #1
+-    str w12, [x10, #0x40]
+-    dsb sy
+-    str w11, [x10, #0x70]
+-    dsb sy
+-    b Lsdm835_entry_next
+-Lsdm835_entry_message:
+-    .asciz "[XNU] start_first_cpu\r\n"
+-    .p2align 2
+-Lsdm835_entry_done:
+-#endif
++/* Sony M1: no Mi6 early UART access. */
+ 
+ 	// Unlock the core for debugging
+ 	msr		OSLAR_EL1, xzr

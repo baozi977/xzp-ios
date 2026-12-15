@@ -1,0 +1,13 @@
+diff --git a/config/MASTER b/config/MASTER
+--- a/config/MASTER
++++ b/config/MASTER
+@@ -338,6 +338,9 @@
+ #
+ options		CONFIG_DYNAMIC_CODE_SIGNING	# <dynamic_codesigning>
+ 
++# Enforce code signing for all processes on configured platforms.
++options CONFIG_ENFORCE_SIGNED_CODE # <config_enforce_signed_code>
++
+ # enforce library validation on all processes.
+ #
+ options		CONFIG_ENFORCE_LIBRARY_VALIDATION  # <config_library_validation>

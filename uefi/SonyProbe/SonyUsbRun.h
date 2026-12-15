@@ -1,4 +1,4 @@
-#define SONY_USB_RUN "0f19ecee84394ad7a7a3be33e8b4f10a"
+#define SONY_USB_RUN "631b41c63232431a80935e7c35f6ce1d"
 #define SONY_USB_VID 0xfce
 #define SONY_USB_PID 0x7f18
 #define SONY_USB_RETAINED 1

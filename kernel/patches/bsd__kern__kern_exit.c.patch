@@ -1,0 +1,57 @@
+diff --git a/bsd/kern/kern_exit.c b/bsd/kern/kern_exit.c
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -1,3 +1,5 @@
++#include <mach/task_info.h>
++#include <kern/task.h>
+ /*
+  * Copyright (c) 2000-2016 Apple Inc. All rights reserved.
+  *
+@@ -1890,6 +1892,47 @@
+ 	int create_corpse = FALSE;
+ 	bool corpse_source = false;
+ 	task_t task = proc_task(p);
++#if (DEVELOPMENT || DEBUG) && defined(ARM64_BOARD_CONFIG_SDM835)
++    /* XZPIOS_M2_CRASH_TRACE: observe the native exit; preserve its handling. */
++    { uint32_t enabled=0;PE_parse_boot_argn("sony_m2_crash_trace",&enabled,sizeof(enabled));
++      const char *name=proc_best_name(p);static unsigned reports;
++      if(enabled==1&&(!strcmp(name,"SpringBoard")||!strcmp(name,"backboardd")||!strcmp(name,"watchdogd")||!strcmp(name,"lsd")||!strcmp(name,"usermanagerd")||!strncmp(name,"containermanager",15)||strnstr(name,"datamigrator",64)||!strcmp(name,"PreBoard")||!strcmp(name,"chronod")||!strcmp(name,"splashboardd")||!strcmp(name,"cfprefsd")||!strcmp(name,"dasd")||!strcmp(name,"runningboardd")||!strcmp(name,"biomed"))&&__atomic_fetch_add(&reports,1,__ATOMIC_RELAXED)<64){
++        os_reason_t reason=p->p_exit_reason;const char *description=exit_reason_get_string_desc(reason);
++        printf("M2C_CRASH pid=%d name=%s signal=%d exception=%d code=%llx subcode=%llx reason_ns=%u reason_code=%llx description=%.256s\n",proc_getpid(p),name,WTERMSIG(rv),ut->uu_exception,(uint64_t)ut->uu_code,(uint64_t)ut->uu_subcode,reason?reason->osr_namespace:0,reason?reason->osr_code:0ULL,description?description:"none");
++        if(p==current_proc()){
++          /* dyld_images.h v15 prefix: collect real ASLR metadata for symbolication. */
++          struct {uint32_t version,count;uint64_t array,notification;uint8_t detached,initialized,pad[6];uint64_t dyld,jit,dyld_version,error_message,termination,core,order,uuid_count,uuid_array,self,initial,error_kind,error_client,error_target,error_symbol,slide;uint8_t uuid[16];uint64_t cache_base;} di;
++          _Static_assert(sizeof(di)==184,"dyld info v15 prefix");
++          struct task_dyld_info ti;mach_msg_type_number_t dyld_count=TASK_DYLD_INFO_COUNT;
++          kern_return_t dyld_kr=task_info(task,TASK_DYLD_INFO,(task_info_t)&ti,&dyld_count);
++          if(dyld_kr==KERN_SUCCESS&&ti.all_image_info_format==TASK_DYLD_ALL_IMAGE_INFO_64&&ti.all_image_info_size>=sizeof(di)&&!copyin(ti.all_image_info_addr,&di,sizeof(di))&&di.version>=15&&di.version<=32){
++            printf("M2C_DYLD_INFO pid=%d version=%u count=%u cache_slide=%llx cache_base=%llx uuid=",proc_getpid(p),di.version,di.count,di.slide,di.cache_base);
++            for(unsigned i=0;i<16;i++)printf("%02x",di.uuid[i]);printf("\n");
++            if(di.error_kind&&di.error_message){char message[257];size_t copied=0;if(!copyinstr(di.error_message,message,sizeof(message),&copied))printf("M2C_DYLD_ERROR pid=%d kind=%llu description=%.256s\n",proc_getpid(p),di.error_kind,message);}
++            for(unsigned image=0;image<di.count&&image<16;image++){
++              uint64_t entry[3];uint32_t mh[8];
++              if(copyin(di.array+image*24,entry,sizeof(entry))||copyin(entry[0],mh,sizeof(mh))||mh[0]!=0xfeedfacf||mh[3]!=2||mh[4]>128||mh[5]>65536)continue;
++              uint64_t at=entry[0]+32,end=at+mh[5];
++              for(unsigned command=0;command<mh[4]&&at+8<=end;command++){
++                uint32_t lc[2];if(copyin(at,lc,sizeof(lc))||lc[1]<8||lc[1]>end-at)break;
++                if(lc[0]==0x19&&lc[1]>=72){
++                  struct {uint32_t cmd,size;char name[16];uint64_t vm,vm_size,file,file_size;uint32_t maxp,initp,nsects,flags;} segment;
++                  if(!copyin(at,&segment,sizeof(segment))&&!memcmp(segment.name,"__TEXT",7)&&segment.file==0&&entry[0]>=segment.vm){printf("M2C_MAIN_IMAGE pid=%d load=%llx preferred=%llx slide=%llx\n",proc_getpid(p),entry[0],segment.vm,entry[0]-segment.vm);break;}
++                }
++                at+=lc[1];
++              }
++              break;
++            }
++          }else printf("M2C_DYLD_INFO_UNAVAILABLE pid=%d kr=%d\n",proc_getpid(p),dyld_kr);
++          uintptr_t frames[32];struct backtrace_user_info info=BTUINFO_INIT;
++          unsigned count=backtrace_user(frames,32,NULL,&info);
++          printf("M2C_CRASH_BT pid=%d error=%d count=%u",proc_getpid(p),info.btui_error,count);
++          for(unsigned i=0;i<count;i++)printf(" %llx",(uint64_t)frames[i]);printf("\n");
++        }
++      }
++    }
++#endif
++
+ 
+ 
+ 	if (p->p_crash_behavior != 0 || p == initproc) {

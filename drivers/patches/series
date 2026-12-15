@@ -1,0 +1,16 @@
+01-qcom-gpu.patch
+02-drivers-include.patch
+03-qcom-mtl.patch
+04-gpuctl.patch
+05-qcom-usb.patch
+06-qcom-rpm.patch
+07-qcom-scm.patch
+08-qcom-osm-gcc.patch
+09-generic-clock-controller.patch
+10-qcom-spmi-pmic-buttons.patch
+11-qcom-pmic.patch
+12-qcom-buttons.patch
+13-qcom-battery.patch
+14-qcom-gcc.patch
+15-qcom-i2c.patch
+16-generic-i2c.patch

@@ -1,0 +1,39 @@
+diff --git a/iokit/Kernel/IOUserClient.cpp b/iokit/Kernel/IOUserClient.cpp
+--- a/iokit/Kernel/IOUserClient.cpp
++++ b/iokit/Kernel/IOUserClient.cpp
+@@ -53,6 +53,7 @@
+ 
+ #include <mach/sdt.h>
+ #include <pexpert/pexpert.h>
++#include <pexpert/device_tree.h>
+ #include <os/hash.h>
+ 
+ #include <libkern/amfi/amfi.h>
+@@ -71,6 +72,7 @@
+ #include <IOKit/assert.h>
+ 
+ #include "IOServicePrivate.h"
++#include "SonyAksLabState.h"
+ #include "IOKitKernelInternal.h"
+ 
+ #define SCALAR64(x) ((io_user_scalar_t)((unsigned int)x))
+@@ -6512,6 +6514,10 @@
+ 	return ret;
+ }
+ 
++	IOReturn ret = super::externalMethod(selector, args, dispatch, target, reference);
++	return sony_aks_lab_transparency_state(this, selector, args, ret);
++}
++
+ MIG_SERVER_ROUTINE IOReturn
+ IOUserClient2022::externalMethod(uint32_t selector, IOExternalMethodArguments * arguments,
+     IOExternalMethodDispatch *dispatch,
+@@ -6581,6 +6587,8 @@
+ }
+ 
+ IOReturn
++#include "SonyAksLabState.inc"
++
+ IOUserClient::externalMethod( uint32_t selector, IOExternalMethodArguments * args,
+     IOExternalMethodDispatch * dispatch, OSObject * target, void * reference )
+ {

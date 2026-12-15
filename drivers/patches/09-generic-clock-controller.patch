@@ -1,0 +1,183 @@
+diff --git a/drivers/clock/GenericClockController/CPUPerformanceAdapter.cpp b/drivers/clock/GenericClockController/CPUPerformanceAdapter.cpp
+--- a/drivers/clock/GenericClockController/CPUPerformanceAdapter.cpp
++++ b/drivers/clock/GenericClockController/CPUPerformanceAdapter.cpp
+@@ -18,7 +18,7 @@
+     if (fLoop || !loop || !mapping || !cpus || cpus>CPUPerformance::MaxCPUs || !clusters || clusters>CPUPerformance::MaxClusters ||
+         !backend.online || !backend.count || !backend.frequency || !backend.current || !backend.ceiling || !backend.set) return false;
+     fLoop=loop;fLoop->retain();fBackend=backend;fClusters=clusters;
+-    if (!fPolicy.configure(ticksForMS(30),ticksForMS(20),ticksForMS(20),ticksForMS(100))) return false;
++    if (!fPolicy.configure(ticksForMS(150),ticksForMS(15),ticksForMS(120),ticksForMS(250))) return false;
+     for (unsigned i=0;i<cpus;++i) {
+         if (mapping[i].cluster>=clusters || !fPolicy.mapCPU(mapping[i].cpu,mapping[i].cluster)) return false;
+         fCPUs[fCPUCount++]=mapping[i];
+@@ -43,18 +43,18 @@
+     fClaimed=true;
+     if (generation==UINT32_MAX) {fStartStatus=kIOReturnNoResources;return false;}
+     fEpoch=++generation;
+-    CPUPerformance::kernelCapture().configure(ticksForMS(20));
++    CPUPerformance::kernelCapture().configure(ticksForMS(120));
+     auto result=sched_perfcontrol_register_callbacks_exclusive(CPUPerformance::kernelCallbacks(),0);
+     if (result!=KERN_SUCCESS) {fStartStatus=kIOReturnExclusiveAccess;return false;}
+     fInstalled=true;
+     CPUPerformance::kernelCapture().activate(fEpoch);
+-    fStartStatus=fTimer->setTimeoutMS(5);
++    fStartStatus=fTimer->setTimeoutMS(2);
+     return fStartStatus==kIOReturnSuccess;
+ }
+ void CPUPerformanceAdapter::timer(OSObject *owner,IOTimerEventSource *) {static_cast<CPUPerformanceAdapter *>(owner)->tick();}
+ IOReturn CPUPerformanceAdapter::armTimer()
+ {
+-    IOReturn result=fTimer->setTimeoutMS(5);
++    IOReturn result=fTimer->setTimeoutMS(2);
+     fTimerFailed=result!=kIOReturnSuccess;
+     if (fTimerFailed) {
+         fTimer->cancelTimeout();fPolicy.reset();
+@@ -147,3 +147,18 @@
+     OSSafeReleaseNULL(fTimer);OSSafeReleaseNULL(fLoop);
+ }
+ void CPUPerformanceAdapter::free() {stop();super::free();}
++void CPUPerformanceAdapter::prepareEdgeClusters(unsigned eCluster, unsigned pCluster)
++{
++    CPUPerformance::prepareEdgeClusters(eCluster, pCluster);
++}
++void CPUPerformanceAdapter::clearEdgeClusters()
++{
++    CPUPerformance::clearEdgeClusters();
++}
++bool CPUPerformanceAdapter::applyEdgeMatrix(unsigned eCluster, unsigned pCluster, EdgeReadback &out)
++{
++    CPUPerformance::EdgeMatrixReadback rb{};
++    const bool ok = CPUPerformance::applyEdgeMatrix(eCluster, pCluster, rb);
++    out = {rb.e2pAllowed, rb.e2pSteal, rb.e2pWeight, rb.p2eAllowed, rb.p2eSteal, rb.p2eWeight, rb.tgInitCount};
++    return ok;
++}
+diff --git a/drivers/clock/GenericClockController/CPUPerformanceAdapter.h b/drivers/clock/GenericClockController/CPUPerformanceAdapter.h
+--- a/drivers/clock/GenericClockController/CPUPerformanceAdapter.h
++++ b/drivers/clock/GenericClockController/CPUPerformanceAdapter.h
+@@ -19,6 +19,7 @@
+         IOReturn (*set)(void *,unsigned,uint32_t);
+     };
+     struct Mapping {unsigned cpu,cluster;};
++    struct EdgeReadback {uint32_t e2pAllowed,e2pSteal,e2pWeight,p2eAllowed,p2eSteal,p2eWeight; uint64_t tgInits;};
+     enum Status : uint32_t {Automatic=1,Manual=2,Fault=4,Paused=8,OwnershipLost=16,Unavailable=32};
+ private:
+     Backend fBackend{};
+@@ -49,4 +50,7 @@
+     uint32_t demand(unsigned c) const {return c<fClusters ? fState[c].demand : 0;}
+     uint64_t dropped(unsigned c) const {return c<fClusters ? fState[c].dropped : 0;}
+     uint64_t transitions(unsigned c) const {return c<fClusters ? fState[c].transitions : 0;}
++    static void prepareEdgeClusters(unsigned eCluster, unsigned pCluster);
++    static void clearEdgeClusters();
++    static bool applyEdgeMatrix(unsigned eCluster, unsigned pCluster, EdgeReadback &out);
+ };
+diff --git a/drivers/clock/GenericClockController/XNUPerfControlCapture.cpp b/drivers/clock/GenericClockController/XNUPerfControlCapture.cpp
+--- a/drivers/clock/GenericClockController/XNUPerfControlCapture.cpp
++++ b/drivers/clock/GenericClockController/XNUPerfControlCapture.cpp
+@@ -6,7 +6,11 @@
+     CPUPerformance::Background==static_cast<unsigned>(PERFCONTROL_CLASS_BACKGROUND) &&
+     CPUPerformance::UI==static_cast<unsigned>(PERFCONTROL_CLASS_UI) &&
+     CPUPerformance::UserInitiated==static_cast<unsigned>(PERFCONTROL_CLASS_USER_INITIATED),"XNU perfcontrol class ABI changed");
++static_assert(sizeof(sched_clutch_edge) == 8, "sched_clutch_edge ABI mismatch");
+ static CPUPerformance::Capture capture;
++static uint32_t gEdgeECluster = UINT32_MAX;
++static uint32_t gEdgePCluster = UINT32_MAX;
++static uint64_t gEdgeTGInitCount = 0;
+ 
+ // Scheduler fast path. No driver object or workloop is accessed, even for a
+ // PERFCONTROL_CALLOUT_WAKE_UNSAFE event. All storage remains in this resident
+@@ -24,14 +28,68 @@
+     if (event!=QUANTUM_EXPIRY && event!=PERFCONTROL_ATTR_UPDATE && event!=THREAD_GROUP_UPDATE) return;
+     if (thread) capture.record(cpu,stamp,static_cast<uint32_t>(thread->perfctl_class));
+ }
++extern "C" void cpu_performance_tg_init(thread_group_data_t data)
++{
++    const uint32_t e = __atomic_load_n(&gEdgeECluster, __ATOMIC_ACQUIRE);
++    const uint32_t p = __atomic_load_n(&gEdgePCluster, __ATOMIC_ACQUIRE);
++    if (e >= 2U || p >= 2U || e == p || !data || !data->thread_group_data) return;
++    uint32_t overrides[PERFCONTROL_CLASS_MAX];
++    for (unsigned i = 0; i < PERFCONTROL_CLASS_MAX; ++i)
++        overrides[i] = SCHED_PERFCONTROL_PREFERRED_CLUSTER_OVERRIDE_NONE;
++    overrides[PERFCONTROL_CLASS_ABOVEUI] = p;
++    overrides[PERFCONTROL_CLASS_UI] = p;
++    overrides[PERFCONTROL_CLASS_USER_INITIATED] = p;
++    overrides[PERFCONTROL_CLASS_NONUI] = e;
++    overrides[PERFCONTROL_CLASS_UTILITY] = e;
++    overrides[PERFCONTROL_CLASS_BACKGROUND] = e;
++    sched_perfcontrol_thread_group_preferred_clusters_set(data->thread_group_data, e, overrides, 0);
++    __atomic_add_fetch(&gEdgeTGInitCount, 1ULL, __ATOMIC_RELAXED);
++}
+ namespace CPUPerformance {
+ Capture &kernelCapture() {return capture;}
+ sched_perfcontrol_callbacks_t kernelCallbacks() {
+     static sched_perfcontrol_callbacks callbacks = {
+         SCHED_PERFCONTROL_CALLBACKS_VERSION_5,
+-        nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,
++        nullptr,nullptr,nullptr,nullptr,nullptr,cpu_performance_tg_init,nullptr,nullptr,
+         cpu_performance_csw,cpu_performance_state_update,nullptr,nullptr,nullptr,nullptr
+     };
+     return &callbacks;
+ }
++void prepareEdgeClusters(uint32_t eCluster, uint32_t pCluster)
++{
++    if (eCluster >= 2U || pCluster >= 2U || eCluster == pCluster) return;
++    __atomic_store_n(&gEdgeTGInitCount, 0ULL, __ATOMIC_RELAXED);
++    __atomic_store_n(&gEdgeECluster, eCluster, __ATOMIC_RELEASE);
++    __atomic_store_n(&gEdgePCluster, pCluster, __ATOMIC_RELEASE);
++}
++void clearEdgeClusters()
++{
++    __atomic_store_n(&gEdgeECluster, UINT32_MAX, __ATOMIC_RELEASE);
++    __atomic_store_n(&gEdgePCluster, UINT32_MAX, __ATOMIC_RELEASE);
++}
++bool applyEdgeMatrix(uint32_t eCluster, uint32_t pCluster, EdgeMatrixReadback &out)
++{
++    out = {};
++    if (eCluster >= 2U || pCluster >= 2U || eCluster == pCluster) return false;
++    sched_clutch_edge matrix[4]{};
++    bool changed[4]{};
++    const uint32_t e2pIdx = eCluster * 2U + pCluster;
++    const uint32_t p2eIdx = pCluster * 2U + eCluster;
++    matrix[e2pIdx] = {.sce_migration_allowed = 1, .sce_steal_allowed = 1, ._reserved = 0, .sce_migration_weight = 64};
++    changed[e2pIdx] = true;
++    matrix[p2eIdx] = {.sce_migration_allowed = 1, .sce_steal_allowed = 1, ._reserved = 0, .sce_migration_weight = 64};
++    changed[p2eIdx] = true;
++    sched_perfcontrol_edge_matrix_set(matrix, changed, 0, 2);
++    sched_clutch_edge readback[4]{};
++    bool req[4]{true, true, true, true};
++    sched_perfcontrol_edge_matrix_get(readback, req, 0, 2);
++    out.e2pAllowed = readback[e2pIdx].sce_migration_allowed;
++    out.e2pSteal = readback[e2pIdx].sce_steal_allowed;
++    out.e2pWeight = readback[e2pIdx].sce_migration_weight;
++    out.p2eAllowed = readback[p2eIdx].sce_migration_allowed;
++    out.p2eSteal = readback[p2eIdx].sce_steal_allowed;
++    out.p2eWeight = readback[p2eIdx].sce_migration_weight;
++    out.tgInitCount = __atomic_load_n(&gEdgeTGInitCount, __ATOMIC_ACQUIRE);
++    return out.e2pAllowed == 1 && out.e2pSteal == 1 && out.p2eAllowed == 1 && out.p2eSteal == 1;
++}
+ }
+diff --git a/drivers/clock/GenericClockController/XNUPerfControlCapture.h b/drivers/clock/GenericClockController/XNUPerfControlCapture.h
+--- a/drivers/clock/GenericClockController/XNUPerfControlCapture.h
++++ b/drivers/clock/GenericClockController/XNUPerfControlCapture.h
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: BSD-2-Clause
+ #pragma once
+ #include <CPUPerformancePolicy.h>
++#include <kern/kern_types.h>
+ #include <machine/machine_routines.h>
+ // These declarations project the documented local XNU ownership extension.
+ // The event types and callback-table ABI above come from the Apple kernel SDK.
+@@ -11,6 +12,14 @@
+ kern_return_t sched_perfcontrol_cpu_state(unsigned int,perfcontrol_class_t *,boolean_t *);
+ }
+ namespace CPUPerformance {
++struct EdgeMatrixReadback {
++    uint32_t e2pAllowed, e2pSteal, e2pWeight;
++    uint32_t p2eAllowed, p2eSteal, p2eWeight;
++    uint64_t tgInitCount;
++};
+ Capture &kernelCapture();
+ sched_perfcontrol_callbacks_t kernelCallbacks();
++void prepareEdgeClusters(uint32_t eCluster, uint32_t pCluster);
++void clearEdgeClusters();
++bool applyEdgeMatrix(uint32_t eCluster, uint32_t pCluster, EdgeMatrixReadback &out);
+ }

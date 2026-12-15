@@ -1,10 +1,25 @@
-import multiprocessing as mp,runpy,sys
+#!/usr/bin/env python3
+"""Run EDK II BaseTools build.py with XZPIOS workspace paths from environment."""
+from __future__ import annotations
+
+import os
 from pathlib import Path
-p=Path('/opt/xzpios-lab/sony-uefi-20261027/source/Common/edk2/BaseTools/Source/Python/build/build.py')
-original=mp.set_start_method
-def linux_start(method,*a,**kw):
- assert method=="spawn"
- return original("fork",force=True)
-mp.set_start_method=linux_start
-sys.path[:0]=[str(p.parent.parent),str(p.parent)];sys.argv=[str(p)]+sys.argv[1:]
-runpy.run_path(str(p),run_name="__main__")
+import sys
+
+
+def main() -> int:
+    edk2_dir = Path(os.environ.get('XZPIOS_EDK2_DIR', 'edk2'))
+    build_py = edk2_dir / 'BaseTools/Source/Python/build/build.py'
+    if not build_py.is_file():
+        raise FileNotFoundError(f'EDK2 build.py not found at {build_py}; set XZPIOS_EDK2_DIR')
+    base_python = build_py.parents[2]
+    sys.path.insert(0, str(base_python))
+    src = build_py.read_text(encoding='utf-8').replace('import Main', 'Main')
+    code = compile(src, str(build_py), 'exec')
+    ns = {'__name__': '__main__', '__file__': str(build_py)}
+    exec(code, ns)
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

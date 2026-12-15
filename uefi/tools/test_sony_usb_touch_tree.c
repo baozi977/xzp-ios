@@ -10,13 +10,14 @@
 #define VOID void
 typedef bool BOOLEAN;
 typedef char CHAR8;
+typedef uint8_t UINT8;
 typedef uint32_t UINT32;
 typedef uint64_t UINT64;
 
 static const char *nodes[3];
 static size_t depth, gcc_count, usb_count, touch_count, tlmm_count, qup_count;
-static uint32_t clocks[14];
-static uint64_t ranges[16][3];
+static uint32_t clocks[32];
+static uint64_t ranges[32][3];
 static size_t clock_bytes, range_bytes;
 
 static void DtBegin(const char *name)
@@ -61,7 +62,7 @@ static void DtU64(const char *name, uint64_t value) { DtProp(name, &value, sizeo
 static void check(bool usb, bool touch)
 {
     const uint64_t gic[] = {0, 0x17a00000, 0x100000};
-    const uint32_t usb_clocks[] = {116, 0, 117, 0, 118, 0, 121, 0, 170, 0};
+    const uint32_t usb_clocks[] = {75, 0, 77, 0, 176, 0, 185, 0, 186, 0, 116, 0, 117, 0, 118, 0, 121, 0, 170, 0};
     const uint32_t touch_clocks[] = {37, 0, 46, 0};
     const size_t usb_clock_bytes = usb ? sizeof(usb_clocks) : 0;
     gcc_count = usb_count = touch_count = tlmm_count = qup_count = 0;
@@ -82,9 +83,9 @@ static void check(bool usb, bool touch)
         assert(!memcmp(clocks, usb_clocks, sizeof(usb_clocks)));
     if (touch)
         assert(!memcmp((const char *)clocks + usb_clock_bytes, touch_clocks, sizeof(touch_clocks)));
-    assert(range_bytes == ((usb ? 14 : 2) + (touch ? 2 : 0)) * sizeof(ranges[0]));
+    assert(range_bytes == ((usb ? 22 : 2) + (touch ? 2 : 0)) * sizeof(ranges[0]));
     assert(!memcmp(ranges[0], gic, sizeof(gic)));
-    assert(ranges[1][0] == 0x00200000 && ranges[1][1] == 0x00100000);
+    assert(ranges[usb ? 4 : 1][0] == 0x00200000 && ranges[usb ? 4 : 1][1] == 0x00100000);
     if (touch) {
         size_t i = range_bytes / sizeof(ranges[0]) - 2;
         assert(ranges[i][0] == 0x03400000 && ranges[i][1] == 0x03400000 && ranges[i][2] == 0x00c00000);
@@ -94,6 +95,7 @@ static void check(bool usb, bool touch)
 
 int main(void)
 {
+    (void)SonyGpuEmitProviders;
     check(true, false);
     check(false, true);
     check(true, true);

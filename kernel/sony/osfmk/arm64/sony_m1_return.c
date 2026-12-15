@@ -11,6 +11,7 @@
 #include <arm64/proc_reg.h>
 #include <pexpert/pexpert.h>
 #include "SonyReturnMap.h"
+#include "SonyRetainedAksLog.h"
 
 volatile uint64_t xzpios_m1_slot[4] __attribute__((used,aligned(8))) = {
     0x545352444c554e58ULL, 0, 0, 0
@@ -32,6 +33,15 @@ extern void sony_m2_persist_flush_for_return(void);
 extern bool sony_watchdog_restore_for_return(void);
 extern void sony_boot_record_export_for_return(void);
 
+static struct SonyRetainedAksLog retained_aks;
+
+static void xzpios_retained_emit(char c)
+{
+    ++xzpios_log_total;
+    if (xzpios_m1_log_len < sizeof(xzpios_m1_log) - 160) xzpios_m1_log[xzpios_m1_log_len++] = c;
+    else ++xzpios_log_dropped;
+}
+
 void xzpios_m1_log_putc(char c)
 {
     uint64_t daif = __builtin_arm_rsr64("DAIF");
@@ -40,11 +50,7 @@ void xzpios_m1_log_putc(char c)
         __builtin_arm_wsr64("DAIF", daif);
         __asm__ volatile("isb\nyield\nmsr daifset,#15" ::: "memory");
     }
-    if (c != '\r') {
-        ++xzpios_log_total;
-        if (xzpios_m1_log_len < sizeof(xzpios_m1_log) - 160) xzpios_m1_log[xzpios_m1_log_len++] = c;
-        else ++xzpios_log_dropped;
-    }
+    sony_retained_aks_putc(&retained_aks, c, xzpios_retained_emit);
     __atomic_clear(&sony_log_lock, __ATOMIC_RELEASE);
     __builtin_arm_wsr64("DAIF", daif);
 }
@@ -82,6 +88,14 @@ void xzpios_m1_return(void)
         ARM_TTE_BLOCK_AF | ARM_TTE_BLOCK_SH(SH_OUTER_MEMORY) | ARM_TTE_BLOCK_AP(AP_RWNA) |
         ARM_TTE_BLOCK_ATTRINDX(CACHE_ATTRINDX_WRITEBACK);
     /* XZPIOS_LOG_ACCOUNTING: report saturation even when the log is full. */
+    sony_retained_aks_flush(&retained_aks, xzpios_retained_emit);
+    char coalesced[128];
+    int count = snprintf(coalesced, sizeof(coalesced),
+        "\nXZPIOS_LOG_COALESCED source=AppleSEPKeyStore repeated_lines=%llu\n",
+        retained_aks.suppressed);
+    if (count > 0 && (unsigned)count < sizeof(coalesced)) {
+        for (int i = 0; i < count; ++i) xzpios_retained_emit(coalesced[i]);
+    }
     char footer[160];
     int footer_len=snprintf(footer,sizeof(footer),"\nXZPIOS_LOG_ACCOUNTING capacity=%lu total=%llu dropped=%llu\n",(unsigned long)sizeof(xzpios_m1_log),xzpios_log_total,xzpios_log_dropped);
     if (footer_len > 0 && (unsigned)footer_len < sizeof(footer)) {
