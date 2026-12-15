@@ -1,0 +1,36 @@
+{
+  "passed": true,
+  "candidate": "ro176",
+  "collection_sha256": "8fa0dc99eb22d7a92fcf18ba837ebb0715110f31260ff0711811cb051b33a204",
+  "collection_bytes": 38862848,
+  "gpu_kext_sha256": "d4e8bc795d3586f4671c037b52ae98e51c92c9761fc7943b86cf932106d336e7",
+  "display_kext_sha256": "fcba3936d13402b99493f1d20778e9373a28ad0dce00b3eb380eb5340eec88fa",
+  "native_apfs_policy_instructions_unchanged": true,
+  "trustcache_sha256": "5ec9004375a0099c1635964607aa7ff892a06ca4cd36439fedc446673c7821fa",
+  "trustcache_modules": 10,
+  "gpu_tc_sha256": "681cba2bf94cd481944c1091b6f6a299571b20270e9cc0ec50fea91f49b5454d",
+  "qcom_mtl_driver_sha256": "5de866d5cc3ab94732b35e7156fc3832b90def6bed0ecec5577ee328243d0555",
+  "qcom_mtl_driver_cdhash": "24bfbeac9712105ab4a0e8601fda5623ca7d86d5",
+  "metalctl_sha256": "c8193f2cc794d75b4b6e4b2d10226f0c2444adcfae641e175b383b48ed046626",
+  "metalctl_cdhash": "95254b1066e04abf14cccd4ec285f96eb3f51ad7",
+  "frames": {
+    "submitNative": 448,
+    "retireJobs": 208,
+    "finishJob": 496,
+    "sum": 1152,
+    "createAddressSpace": 480,
+    "retireNub": 144
+  },
+  "patch_shas": {
+    "AdrenoPipeline.h": "2d46d5ad86261bb2602d3fb61959917f6803df3ead7d04f629fd10eb31ef3c76",
+    "AdrenoGMEM.h": "9b5fa9845f1c8747b691a731943759aa61244c830112b556493db77853296b7e",
+    "QcomGPUNative.h": "e5dd3dcc5439c03bf073aab7fb6814248dc45cabc5a4f5050159d19f3d84e251",
+    "QcomGPUNative.cpp": "03469f70b6a1fa648ef5e7c5b7ee4bb9907022dc3a62f9fbf11d4cb80dfabbe2",
+    "GPUNativeCompletion.h": "37c28513a2ef98e2c2ca2f923b4000ae27d4013dc187f4f2886ebaa35c4b58e3",
+    "QcomMTL.mm": "365b6636397dfefc4528ca314476f7f36c2cf987efa7dc06b833ce7e8ecba3eb",
+    "GMEMDiagnostics.h": "a237b3bf47db024bef9072d3e3f2a16c09947bb8a3b0aefc61a6f571a1a5b972",
+    "SonyDisplayCadence.h": "c56e7b195bd095da0c97718c8424aa045ba71b642ea9845b162d06c55fcb119f",
+    "SonyNativeDisplay.h": "f03af802f3a32b7d07ffc9a0f2c439e09a7634f4b99f2a8dd7d4cafb0227d7ce",
+    "SonyNativeDisplay.cpp": "5ae2cc7d4ece079aa8bf5db44c3d19cf9abb708d233dca9bdb4dfbc616811925"
+  }
+}

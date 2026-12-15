@@ -1,0 +1,74 @@
+{
+  "passed": true,
+  "step": "2A-metal",
+  "candidate": "ro176-gmem-spill-token-bgra",
+  "invocation_id": "",
+  "phone_booted": false,
+  "hardware_tested": false,
+  "max_pipelined_queue_jobs": 4,
+  "max_command_buffer_operations": 2048,
+  "defer_wake_ms": 1,
+  "gpu_rootfs": "<XZPIOS_WORK>/ro176-metal-20261214/metal/build/gpu-rootfs",
+  "manifest_json": "<XZPIOS_WORK>/ro176-metal-20261214/metal/build/gpu-rootfs/manifest.json",
+  "manifest_sha256": "b29e44849daf09696683c6a878b51da04a67459ad662fd037099cfeeab1678d7",
+  "archive_context": "da634a2e425ebb703808026c9dca0bc2073fb5ec4ad87cb8d506f77ac939c007",
+  "metal_texture_h_sha256": "9f6647bd0729b34fe9c26d6f5cb0397284cb00816c313444f7fb7d1fcd14ba2a",
+  "qcom_mtl_mm_sha256": "365b6636397dfefc4528ca314476f7f36c2cf987efa7dc06b833ce7e8ecba3eb",
+  "gpu_connection_cpp_sha256": "0fa3a132b7c7b004a8ede432455d8aad867677b1cf24546af041be433eda10ff",
+  "qcom_mtl_driver": {
+    "path": "<XZPIOS_WORK>/ro176-metal-20261214/metal/build/gpu-rootfs/System/Library/Extensions/QcomMTLDriver.bundle/QcomMTLDriver",
+    "bytes": 3912784,
+    "sha256": "5de866d5cc3ab94732b35e7156fc3832b90def6bed0ecec5577ee328243d0555",
+    "cdhash": "24bfbeac9712105ab4a0e8601fda5623ca7d86d5",
+    "ro146_cdhash": "f223ea9f2713d698469a530a53f720bc761641d8",
+    "r10_cdhash": "87d690de90a7df6f283478d029e0eeb9da7fa231",
+    "cdhash_distinct_from_ro146": true,
+    "cdhash_distinct_from_r10": true
+  },
+  "qcom_gpu_compiler": {
+    "path": "<XZPIOS_WORK>/ro176-metal-20261214/metal/build/gpu-rootfs/System/Library/Extensions/QcomMTLDriver.bundle/QcomGPUCompiler.dylib",
+    "sha256": "be7806f2703b0bec425f2341e775b41b3398ede85cc69b659651268ab73cc8f0",
+    "cdhash": "5fce1dc101322052bb67641cf921c4e79b64d6b0"
+  },
+  "metalctl": {
+    "path": "<XZPIOS_WORK>/ro176-metal-20261214/metal/build/gpu-rootfs/usr/local/bin/metalctl",
+    "sha256": "c8193f2cc794d75b4b6e4b2d10226f0c2444adcfae641e175b383b48ed046626",
+    "ro146_sha256": "385d9b75b112aaadad7d31a4407922613b21879db712583cbe2cea3cb512745b",
+    "cdhash": "95254b1066e04abf14cccd4ec285f96eb3f51ad7"
+  },
+  "gpu_trustcache": {
+    "path": "<XZPIOS_WORK>/ro176-metal-20261214/metal/build/gpu.trustcache",
+    "version": 1,
+    "uuid": "3afad9da-4f26-51c7-4ad8-fd2b85177e88",
+    "entries": 3,
+    "bytes": 90,
+    "sha256": "681cba2bf94cd481944c1091b6f6a299571b20270e9cc0ec50fea91f49b5454d",
+    "executables": [
+      {
+        "path": "<XZPIOS_TOOLS>/lab-import-20261031/ios18/m2-20261031/ro176-metal-20261214/metal/build/gpu-rootfs/System/Library/Extensions/QcomMTLDriver.bundle/QcomGPUCompiler.dylib",
+        "sha256": "be7806f2703b0bec425f2341e775b41b3398ede85cc69b659651268ab73cc8f0",
+        "cdhashes": [
+          "5fce1dc101322052bb67641cf921c4e79b64d6b0"
+        ]
+      },
+      {
+        "path": "<XZPIOS_TOOLS>/lab-import-20261031/ios18/m2-20261031/ro176-metal-20261214/metal/build/gpu-rootfs/System/Library/Extensions/QcomMTLDriver.bundle/QcomMTLDriver",
+        "sha256": "5de866d5cc3ab94732b35e7156fc3832b90def6bed0ecec5577ee328243d0555",
+        "cdhashes": [
+          "24bfbeac9712105ab4a0e8601fda5623ca7d86d5"
+        ]
+      },
+      {
+        "path": "<XZPIOS_TOOLS>/lab-import-20261031/ios18/m2-20261031/ro176-metal-20261214/metal/build/gpu-rootfs/usr/local/bin/metalctl",
+        "sha256": "c8193f2cc794d75b4b6e4b2d10226f0c2444adcfae641e175b383b48ed046626",
+        "cdhashes": [
+          "95254b1066e04abf14cccd4ec285f96eb3f51ad7"
+        ]
+      }
+    ]
+  },
+  "m0_tree_integrity": {
+    "files_hashed": 734,
+    "tree_sha256": "d654dbf8207e60310c7aca6be505d4f2977dfbd2bee0f6dbeb1f06887fd5fefd"
+  }
+}
