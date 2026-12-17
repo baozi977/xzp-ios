@@ -104,9 +104,10 @@ def main() -> int:
 
     git_items = {
         k: v for k, v in lock['upstreams'].items()
-        if isinstance(v, dict) and 'url' in v and k not in ('go_apfs_v2', 'apple_xnu')
+        if isinstance(v, dict) and 'url' in v and 'archive' not in v and k not in ('go_apfs_v2', 'apple_xnu')
     }
-    git_items.update(lock['upstreams'].get('edk2_msm8998_submodules', {}))
+    submodules = lock['upstreams'].get('edk2_msm8998_submodules', {})
+    git_items.update(submodules)
 
     tar_items = {'apple_xnu': lock['upstreams']['apple_xnu']}
     for k, v in lock['upstreams'].items():
@@ -123,6 +124,27 @@ def main() -> int:
         if wanted and name not in wanted:
             continue
         results.append(fetch_git(name, entry, args.out / 'git', args.use_local_mirror, args.verify_only, args.dry_run))
+
+    edk2_msm_dir = args.out / 'git/edk2_msm8998'
+    edk2_dir = args.out / 'git/edk2'
+    if (not wanted or 'edk2' in wanted or 'edk2_msm8998' in wanted or any(s in wanted for s in submodules)):
+        if edk2_dir.is_dir() and edk2_msm_dir.is_dir() and not args.verify_only and not args.dry_run:
+            target_edk2 = edk2_msm_dir / 'Common/edk2'
+            if not (target_edk2 / 'MdePkg').is_dir():
+                if target_edk2.exists() or target_edk2.is_symlink():
+                    shutil.rmtree(target_edk2) if target_edk2.is_dir() else target_edk2.unlink()
+                target_edk2.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copytree(edk2_dir, target_edk2, symlinks=True)
+            for sname, sentry in sorted(submodules.items()):
+                src_sub = args.out / 'git' / sname
+                dst_sub = edk2_msm_dir / sentry['path']
+                if src_sub.is_dir() and (not dst_sub.exists() or (dst_sub.is_dir() and not any(dst_sub.iterdir()))):
+                    if dst_sub.exists():
+                        shutil.rmtree(dst_sub)
+                    dst_sub.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copytree(src_sub, dst_sub, symlinks=True)
+        elif args.dry_run:
+            results.append({'name': 'edk2_layout', 'action': f'wire Common/edk2 and {len(submodules)} submodules into edk2_msm8998'})
 
     print(json.dumps(results, indent=2), flush=True)
     failed = [r for r in results if not r.get('ok', True)]

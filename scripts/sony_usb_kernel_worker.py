@@ -75,8 +75,10 @@ def main() -> int:
     monitor_original: bytes | None = None
 
     try:
+        orig_text = original.decode(errors='replace')
         source = original.decode()
-        source = edit(source, 'static struct usb_console_buffer usb_console;\n', '''static struct usb_console_buffer usb_console;
+        if 'sony_usb_console_select' not in orig_text:
+            source = edit(source, 'static struct usb_console_buffer usb_console;\n', '''static struct usb_console_buffer usb_console;
 static char sony_usb_run[33];
 static bool sony_usb_tx_started;
 static bool sony_usb_live_queued;
@@ -105,7 +107,7 @@ sony_usb_console_select(void)
     usb_console_putc(&usb_console, '\\n');
 }
 ''')
-        source = edit(source, 'return usb_console_read_tx(&usb_console, bytes, count);', '''unsigned copied = usb_console_read_tx(&usb_console, bytes, count);
+            source = edit(source, 'return usb_console_read_tx(&usb_console, bytes, count);', '''unsigned copied = usb_console_read_tx(&usb_console, bytes, count);
     if (copied) {
         __atomic_store_n(&sony_usb_tx_started, true, __ATOMIC_RELEASE);
         return copied;
@@ -121,18 +123,18 @@ sony_usb_console_select(void)
     memcpy((char *)bytes + sizeof(prefix) - 1, sony_usb_run, sizeof(sony_usb_run) - 1);
     ((char *)bytes)[bytes_needed - 1] = '\\n';
     return bytes_needed;''')
-        source = edit(source, '    uart_initted = true; serial_do_transmit = 1; return 1;',
-                      '    if (!uart_initted) sony_usb_console_select();\n'
-                      '    uart_initted = true;\n    serial_do_transmit = 1;\n    return 1;')
-        source = edit(source, '    (void)poll; xzpios_m1_log_putc(c);',
-                      '    (void)poll;\n    xzpios_m1_log_putc(c);\n    usb_console_putc(&usb_console, c);')
-        source = edit(source, '    while (*str) xzpios_m1_log_putc(*str++);',
-                      '    while (*str) uart_putc_options(*str++, true);')
+            source = edit(source, '    uart_initted = true; serial_do_transmit = 1; return 1;',
+                          '    if (!uart_initted) sony_usb_console_select();\n'
+                          '    uart_initted = true;\n    serial_do_transmit = 1;\n    return 1;')
+            source = edit(source, '    (void)poll; xzpios_m1_log_putc(c);',
+                          '    (void)poll;\n    xzpios_m1_log_putc(c);\n    usb_console_putc(&usb_console, c);')
+            source = edit(source, '    while (*str) xzpios_m1_log_putc(*str++);',
+                          '    while (*str) uart_putc_options(*str++, true);')
 
-        if replay.is_file():
-            source = edit(source, 'static struct usb_console_buffer usb_console;',
-                          '#include "SonyUsbBootLogFormat.h"\nstatic struct usb_console_buffer usb_console;')
-            source = edit(source, '    usb_console_select(&usb_console, true);', '''    usb_console_select(&usb_console, true);
+            if replay.is_file():
+                source = edit(source, 'static struct usb_console_buffer usb_console;',
+                              '#include "SonyUsbBootLogFormat.h"\nstatic struct usb_console_buffer usb_console;')
+                source = edit(source, '    usb_console_select(&usb_console, true);', '''    usb_console_select(&usb_console, true);
     const SonyUsbBootLogPacket *log = NULL;
     unsigned log_size = 0;
     if (SecureDTGetProperty(chosen, SONY_USB_BOOT_LOG_PROPERTY, (const void **)&log, &log_size) == kSuccess &&
@@ -157,7 +159,7 @@ sony_usb_console_select(void)
                            check=True, timeout=45)
             subprocess.run([str(work / 'test_retained_aks_log')], check=True, timeout=30)
 
-        if 'sony_usb_console_select' not in original.decode(errors='replace'):
+        if 'sony_usb_console_select' not in orig_text:
             pe.write_text(source, encoding='utf-8')
         if replay.is_file() and not replay_header.exists():
             shutil.copy2(replay, replay_header)

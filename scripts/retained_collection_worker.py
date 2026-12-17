@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import importlib.util
 import json
@@ -37,7 +38,7 @@ def main() -> int:
     ap.add_argument('--sagit', type=Path, default=CFG.patched_sagit)
     ap.add_argument('--kernel', type=Path, default=CFG.work / 'persist-kernel/mach.development.sdm835.unstripped')
     ap.add_argument('--out', type=Path, default=CFG.work / 'ro176-collection')
-    ap.add_argument('--native-kc', type=Path, default=None, help='Reference Apple iPad7c kernelcache for KPI extraction')
+    ap.add_argument('--native-kc', type=Path, default=CFG.native_kc, help='Reference Apple iPad7c kernelcache for KPI extraction')
     args = ap.parse_args()
 
     sagit = args.sagit.resolve()
@@ -52,6 +53,7 @@ def main() -> int:
     tc.DRIVER_OUTPUT = out_dir / 'Extensions'
 
     env = dict(os.environ)
+    env['XZPIOS_PATCHED_SAGIT'] = str(sagit)
     if CFG.compat_lib_dirs:
         env['LD_LIBRARY_PATH'] = ':'.join([*CFG.compat_lib_dirs, env.get('LD_LIBRARY_PATH', '')]).strip(':')
     if CFG.llvm_bin:
@@ -97,9 +99,59 @@ def main() -> int:
         'org.darwin.driver.QcomGPUCC',
         'org.xzpios.driver.SonyNativeDisplay',
     ]))
-    config['collections']['sony-usb-console-candidate'] = {'roots': roots, 'tests': ['usb-cdc', 'usb-console']}
+    abi_dir = CFG.repo_root / 'drivers/abi'
+    usb_abi = abi_dir / 'apple-usb-device-abi.json'
+    edge_abi = abi_dir / 'sony-edge-abi.json'
+    assert json.loads(usb_abi.read_text(encoding='utf-8'))['bundle_identifier'] == 'com.apple.iokit.IOUSBDeviceFamily'
+    assert json.loads(edge_abi.read_text(encoding='utf-8'))['image_sha256'] == 'aa65c36c486a8b5cb1d7a2d565d1d6b3cc228b3c172f8c69c5da664ee19832cf'
+
+    sys.path.insert(0, str(driver_tests))
+    import apply_click_black
+
+    def _replace_abi_path(node, target_name: str, replacement: str):
+        if isinstance(node, list):
+            return [_replace_abi_path(item, target_name, replacement) for item in node]
+        if isinstance(node, dict):
+            return {k: _replace_abi_path(v, target_name, replacement) for k, v in node.items()}
+        if isinstance(node, str) and Path(node).name == target_name:
+            return replacement
+        return node
+
+    def collection_configuration():
+        value = copy.deepcopy(config)
+        value['abi_contracts'] = [
+            str(usb_abi) if Path(p).name == 'apple-usb-device-abi.json'
+            else (str(edge_abi) if Path(p).name == 'apple-hid-abi.json' else p)
+            for p in value['abi_contracts']
+        ]
+        for key in set(value.keys()) - {'abi_contracts'}:
+            value[key] = _replace_abi_path(value[key], 'apple-usb-device-abi.json', str(usb_abi))
+        apply_click_black.configure_abi(value, drivers_dir=sagit / 'drivers', out_dir=out_dir)
+        value['vtable_contracts']['SonyRMIHID'].setdefault('additional_classes', {})['SonyTapWakeHID'] = {
+            'unit': 'SonyRMIHID.cpp',
+            'slots': 207,
+            'bindings': {
+                '86': 'SonyTapWakeHID::start',
+                '87': 'SonyTapWakeHID::stop',
+                '111': 'SonyTapWakeHID::getWorkLoop',
+                '168': 'SonyTapWakeHID::handleStart',
+                '169': 'SonyTapWakeHID::handleStop',
+                '171': 'SonyTapWakeHID::newTransportString',
+                '172': 'SonyTapWakeHID::newManufacturerString',
+                '173': 'SonyTapWakeHID::newProductString',
+                '178': 'SonyTapWakeHID::newPrimaryUsageNumber',
+                '179': 'SonyTapWakeHID::newPrimaryUsagePageNumber',
+                '180': 'SonyTapWakeHID::newReportDescriptor',
+                '181': 'IOHIDDevice::handleReport',
+                '182': 'SonyTapWakeHID::getReport',
+                '206': 'IOHIDDevice::nativeSlot206',
+            },
+        }
+        value['collections']['sony-usb-console-candidate'] = {'roots': roots, 'tests': ['usb-cdc', 'usb-console']}
+        return value
+
     tc.driver_sources = lambda: sources
-    tc.driver_configuration = lambda: config
+    tc.driver_configuration = collection_configuration
 
     raw_out = out_dir / 'kernelcache.sony-usb'
     tc.pack_drivers(CFG.jobs, 'sony-usb-console-candidate', output=raw_out, local_kernel=kernel)

@@ -1,0 +1,108 @@
+diff --git a/drivers/Build.json b/drivers/Build.json
+index 99fd07c..46fa5a3 100644
+--- a/drivers/Build.json
++++ b/drivers/Build.json
+@@ -2585,6 +2585,103 @@
+           }
+         }
+       }
++    },
++    "SonyNativeDisplay": {
++      "unit": "SonyNativeDisplay.cpp",
++      "slots": 368,
++      "bindings": {
++        "44": "SonyNativeDisplay::setProperties",
++        "21": "IOMobileFramebufferLegacy::init",
++        "86": "SonyNativeDisplay::start",
++        "111": "IOMobileFramebufferLegacy::getWorkLoop",
++        "141": "IOMobileFramebufferLegacy::newUserClient",
++        "155": "SonyNativeDisplay::setPowerState",
++        "174": "IOMobileFramebufferLegacy::default_fb_surface",
++        "184": "SonyNativeDisplay::is_main_display",
++        "212": "SonyNativeDisplay::set_notify_tag_mask_gated",
++        "214": "SonyNativeDisplay::supported_frame_info",
++        "247": "SonyNativeDisplay::factory_portal",
++        "248": "SonyNativeDisplay::executeFactoryConfigurations_gated",
++        "296": "SonyNativeDisplay::start_hardware",
++        "297": "SonyNativeDisplay::stop_hardware_gated",
++        "298": "SonyNativeDisplay::swap_begin_gated",
++        "300": "IOMobileFramebufferLegacy::nativeSlot300",
++        "301": "IOMobileFramebufferLegacy::nativeSlot301",
++        "306": "SonyNativeDisplay::do_power_state_change_gated",
++        "329": "SonyNativeDisplay::prepare_swap",
++        "304": "SonyNativeDisplay::verify_swap",
++        "352": "SonyNativeDisplay::verify_swap_gated",
++        "307": "SonyNativeDisplay::create_default_fb_surface",
++        "309": "SonyNativeDisplay::get_timing_attributes_gated",
++        "343": "SonyNativeDisplay::default_fb_surface_gated",
++        "345": "SonyNativeDisplay::deallocate_default_fb_surface_gated",
++        "347": "SonyNativeDisplay::notify_swap_done_gated",
++        "348": "SonyNativeDisplay::notify_crc_ready_gated",
++        "355": "SonyNativeDisplay::timing_enabled"
++      }
++    },
++    "SonyWatchdog": {
++      "class": "QualcommWatchdogTimer",
++      "unit": "QualcommWatchdogTimer.cpp",
++      "slots": 172,
++      "bindings": {
++        "86": "QualcommWatchdogTimer::start",
++        "111": "QualcommWatchdogTimer::getWorkLoop",
++        "140": "QualcommWatchdogTimer::newUserClient",
++        "168": "QualcommWatchdogTimer::enableWatchdog",
++        "169": "QualcommWatchdogTimer::disableWatchdog",
++        "170": "QualcommWatchdogTimer::resetWatchdog",
++        "171": "IOWatchdog::publishWatchdogProperties"
++      }
++    },
++    "SonyBootRecord": {
++      "unit": "SonyBootRecord.cpp",
++      "slots": 168,
++      "bindings": {
++        "44": "SonyBootRecord::setProperties",
++        "86": "SonyBootRecord::start"
++      }
++    },
++    "SonyRMIHID": {
++      "unit": "SonyRMIHID.cpp",
++      "slots": 207,
++      "bindings": {
++        "86": "SonyRMIHID::start",
++        "87": "SonyRMIHID::stop",
++        "168": "SonyRMIHID::handleStart",
++        "169": "SonyRMIHID::handleStop",
++        "171": "SonyRMIHID::newTransportString",
++        "173": "SonyRMIHID::newProductString",
++        "178": "SonyRMIHID::newPrimaryUsageNumber",
++        "179": "SonyRMIHID::newPrimaryUsagePageNumber",
++        "180": "SonyRMIHID::newReportDescriptor",
++        "181": "IOHIDDevice::handleReport",
++        "182": "SonyRMIHID::getReport",
++        "206": "IOHIDDevice::nativeSlot206",
++        "111": "SonyRMIHID::getWorkLoop"
++      },
++      "additional_classes": {
++        "SonyTapWakeHID": {
++          "unit": "SonyRMIHID.cpp",
++          "slots": 207,
++          "bindings": {
++            "86": "SonyTapWakeHID::start",
++            "87": "SonyTapWakeHID::stop",
++            "111": "SonyTapWakeHID::getWorkLoop",
++            "168": "SonyTapWakeHID::handleStart",
++            "169": "SonyTapWakeHID::handleStop",
++            "171": "SonyTapWakeHID::newTransportString",
++            "172": "SonyTapWakeHID::newManufacturerString",
++            "173": "SonyTapWakeHID::newProductString",
++            "178": "SonyTapWakeHID::newPrimaryUsageNumber",
++            "179": "SonyTapWakeHID::newPrimaryUsagePageNumber",
++            "180": "SonyTapWakeHID::newReportDescriptor",
++            "181": "IOHIDDevice::handleReport",
++            "182": "SonyTapWakeHID::getReport",
++            "206": "IOHIDDevice::nativeSlot206"
++          }
++        }
++      }
+     }
+   },
+   "target_collections": {

@@ -159,6 +159,27 @@ def main() -> int:
     trust = trust_path.read_bytes()
     pid1 = pid1_path.read_bytes()
 
+    tc_cnt, = struct.unpack_from('<I', trust, 0)
+    assert tc_cnt == 10, f'Expected 10 trustcache modules, got {tc_cnt}'
+    tc_offsets = struct.unpack_from('<10I', trust, 4)
+    assert tc_offsets[0] == 44 and list(tc_offsets) == sorted(set(tc_offsets)), 'Invalid trustcache header table'
+    expected_tc_mods = (
+        (2, 2830), (2, 89), (2, 30), (1, 1), (1, 6),
+        (1, 5), (1, 1), (1, 1), (1, 3), (1, 3),
+    )
+    tc_module_entries = []
+    for idx, (exp_ver, exp_entries) in enumerate(expected_tc_mods):
+        end = tc_offsets[idx + 1] if idx + 1 < 10 else len(trust)
+        mod = trust[tc_offsets[idx]:end]
+        stride = 24 if exp_ver == 2 else 22
+        assert len(mod) == 24 + exp_entries * stride, f'mod{idx} size mismatch: {len(mod)}'
+        mver, _, mcnt = struct.unpack_from('<I16sI', mod)
+        assert mver == exp_ver and mcnt == exp_entries, f'mod{idx} header mismatch: ver={mver} entries={mcnt}'
+        if exp_ver == 1:
+            rows = [mod[at:at + 22] for at in range(24, len(mod), 22)]
+            assert rows == sorted(rows) and len(set(rows)) == exp_entries, f'mod{idx} unsorted/duplicate cdhashes'
+        tc_module_entries.append(mcnt)
+
     values = compute_contract(kernel, pid1, trust)
     (firm / 'KernelContract.h').write_text(contract_header(values), encoding='utf-8')
     shutil.copy2(firm / 'KernelContract.h', probe_dir / 'KernelContract.h')
@@ -266,8 +287,24 @@ def main() -> int:
 
     decoded = decode_runtime(linux_pstore_files((uefi / 'qemu-aux.bin').read_bytes()), bytes.fromhex(nonce), console=log)
     assert decoded['passed'] and decoded['kernel_log_verified'] and decoded['png_verified']
+    klog = decoded.get('kernel_log') or b''
+    for kmarker in (
+        b'loaded external trust cache module: 5',
+        b'loaded external trust cache module: 9',
+        b'XZPIOS_LOG_COALESCED source=AppleSEPKeyStore repeated_lines=0',
+    ):
+        assert kmarker in klog, f'Missing QEMU kernel marker: {kmarker!r}'
 
-    qemu = {'passed': True, 'fd_sha256': fw['fd_sha256'], 'run_id': nonce, 'image_bytes': img_len, 'image_end': hex(0x80080000 + img_len)}
+    qemu = {
+        'passed': True,
+        'fd_sha256': fw['fd_sha256'],
+        'run_id': nonce,
+        'image_bytes': img_len,
+        'image_end': hex(0x80080000 + img_len),
+        'trustcache_modules': 10,
+        'trustcache_module_entries': tc_module_entries,
+        'qemu_kernel_log_markers_verified': True,
+    }
     (firm / 'qemu-result.json').write_text(json.dumps(qemu, indent=2) + '\n', encoding='utf-8')
     (uefi / 'layout.json').write_text(json.dumps(layout_doc, indent=2) + '\n', encoding='utf-8')
 
@@ -295,8 +332,10 @@ def main() -> int:
         'collection_sha256': sha(kernel_path),
         'trustcache_sha256': sha(trust_path),
         'trustcache_modules': 10,
+        'trustcache_module_entries': tc_module_entries,
         'sony_files_h_sha256': sha(args.sony_files_h),
         'qemu_passed': True,
+        'qemu_kernel_log_markers_verified': True,
     }
     (art / 'ro176u-dualboot-readiness.json').write_text(json.dumps(readiness, indent=2) + '\n', encoding='utf-8')
     print(json.dumps(readiness, indent=2), flush=True)

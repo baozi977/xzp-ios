@@ -15,9 +15,12 @@ import sys
 from env_config import CFG
 
 
-def load(scripts_dir: Path, name: str):
-    spec = importlib.util.spec_from_file_location(name, scripts_dir / (name + '.py'))
-    assert spec and spec.loader
+def load(scripts_dir: Path, name: str, fallback_dir: Path | None = None):
+    cand = scripts_dir / (name + '.py')
+    if not cand.is_file() and fallback_dir is not None:
+        cand = fallback_dir / (name + '.py')
+    spec = importlib.util.spec_from_file_location(name, cand)
+    assert spec and spec.loader, f'Missing helper script {cand}'
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -51,10 +54,11 @@ def main() -> int:
     namespace = {'__file__': str(bridge_path), 'Path': Path, 'hashlib': hashlib, 'importlib': importlib, 'struct': struct}
     exec(compile(tree, str(bridge_path), 'exec'), namespace)
 
+    repo_scripts = CFG.repo_root / 'scripts'
     policies = [
-        (load(scripts_dir, 'bridge_amfi').prepare_no_apple_pmgr, 4),
+        (load(scripts_dir, 'bridge_amfi', repo_scripts).prepare_no_apple_pmgr, 4),
         (namespace['prepare_no_sep_keystore'], 16),
-        (load(scripts_dir, 'bridge_sony_watchdog_policy').prepare_watchdog_service_policy, 21),
+        (load(scripts_dir, 'bridge_sony_watchdog_policy', repo_scripts).prepare_watchdog_service_policy, 21),
     ]
 
     source = raw

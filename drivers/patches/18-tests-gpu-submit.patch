@@ -1,0 +1,74 @@
+diff --git a/tests/gpu_submit_test.cpp b/tests/gpu_submit_test.cpp
+index 82795d0..0a3c947 100644
+--- a/tests/gpu_submit_test.cpp
++++ b/tests/gpu_submit_test.cpp
+@@ -1291,15 +1291,15 @@ static void pipelineEncoding()
+             const auto mixedBytes=std::max(plan.bytes,small.bytes);
+             assert(mixedBytes==8192 && encode(job,true,mixedBytes)==Result::Success && encode(fallback,true,mixedBytes)==Result::Success);
+         }
+-        for(uint32_t format:{uint32_t(RGBA8),uint32_t(BGRA8),uint32_t(RGBA8SRGB),uint32_t(BGRA8SRGB),uint32_t(R8)})for(bool enabled:{false,true}) {
++        for(uint32_t primitive:{1u,3u,4u})for(uint32_t format:{uint32_t(RGBA8),uint32_t(BGRA8),uint32_t(RGBA8SRGB),uint32_t(BGRA8SRGB),uint32_t(R8)})for(bool enabled:{false,true}) {
+             auto job=draw;job.target={1,0,16,16,format==R8?64u:256u,format};
+-            job.state=defaultRenderState(16,16);job.scissor[2]=job.scissor[3]=16;job.count=6;job.instances=2;
++            job.state=defaultRenderState(16,16);job.scissor[2]=job.scissor[3]=16;job.primitive=primitive;job.count=primitive==3?6:4;job.instances=2;
+             for(auto &texture:job.textures)texture={};
+             const bool inplace=enabled && format!=R8;
+             assert(Adreno::framebufferInplaceEligible(job,*fetch)==(format!=R8));
+             auto bad=job;bad.rasterSamples=2;assert(!Adreno::framebufferInplaceEligible(bad,*fetch));
+             bad=job;bad.target.samples=2;assert(!Adreno::framebufferInplaceEligible(bad,*fetch));
+-            bad=job;bad.primitive=1;assert(!Adreno::framebufferInplaceEligible(bad,*fetch));
++            bad=job;bad.primitive=0;assert(!Adreno::framebufferInplaceEligible(bad,*fetch));
+             auto other=*fetch;other.framebufferMask=3;assert(!Adreno::framebufferInplaceEligible(job,other));
+             other=*fetch;other.colorMask=3;assert(!Adreno::framebufferInplaceEligible(job,other));
+             FramebufferLayout layout;assert(framebufferLayout(job,*fetch,layout));
+@@ -1344,7 +1344,7 @@ static void pipelineEncoding()
+                 }
+                 if(packet.first==0x33 || packet.first==0x2c)++copies;
+                 if(packet.first==0x38) {
+-                    assert(words[i+1]==1 && words[i+2]==3);
++                    assert(words[i+1]==1 && words[i+2]==(primitive==1?2u:3u));
+                     assert(colorWait>lastDraw && ucheWait>lastDraw && invalidate>lastDraw);
+                     assert(view==(inplace?target:scratch+layout.offsets[0]));
+                     lastDraw=i;++draws;
+@@ -3067,7 +3067,13 @@ static void mappedWorkingSets() {
+     unsigned calls=0;assert(!M::visitSelected(&plan,selected,[&](M::PageSpan){++calls;return false;}) && calls==1);
+     // Run the production root selection, narrowed page source and private PTE
+     // builder against an actual retained tree with noncontiguous physical pages.
+-    for(bool cursor:{false,true})for(unsigned access:{1u,3u}) {
++    for(bool fullBacking:{false,true})for(bool cursor:{false,true})for(unsigned access:{1u,3u}) {
++        M::Plan mappedPlan=plan;
++        if(fullBacking)assert(mappedPlan.recordAddress(views,2,a.address,0x5000,true));
++        assert(mappedPlan.valid(2));
++        assert(M::selectRoot(&mappedPlan,views,2,0,selected) && selected.fallback==fullBacking);
++        M::RootSelection alias;assert(M::selectRoot(&mappedPlan,views,2,1,alias) && alias.fallback==fullBacking);
++        assert(!mappedPlan.recordAddress(views,2,a.address,a.length+1,true));
+         RetainedTables storage;storage.pages[0x900000]={};
+         struct Hardware {
+             Adreno::RetainedPageTables<RetainedTables> tables;
+@@ -3084,15 +3090,15 @@ static void mappedWorkingSets() {
+         assert(proof.validate(4096)==OK);
+         Adreno::JobPageTables<RetainedTables> job(storage);assert(job.initialize(40,40,1)==OK);
+         unsigned checked=0;
+-        assert(M::visitSelected(&plan,selected,[&](M::PageSpan span) {
++        assert(M::visitSelected(&mappedPlan,selected,[&](M::PageSpan span) {
+             Adreno::PinnedBufferPages<MappingBuffer> pages{&root,unsigned((span.first-root.address)/4096)};
+             const auto n=unsigned((span.end-span.first)/4096);checked+=n;
+             return job.map(span.first,n,pages,access)==OK;
+         }));
+-        assert(checked==7 && job.mappedPages()==7); // full backing would be4096 pages
++        assert(checked==(fullBacking?4096u:7u) && job.mappedPages()==checked); // full backing would be4096 pages
+         for(unsigned i=0;i<4096;++i) {
+             const auto va=root.address+uint64_t(i)*4096;uint64_t pa=0;
+-            const bool included=(i>=0x1ff && i<0x205) || i==0xc00;
++            const bool included=fullBacking || (i>=0x1ff && i<0x205) || i==0xc00;
+             assert(job.translate(va+123,pa)==(included?OK:NotReady));
+             if(!included)continue;
+             uint64_t expected=0;assert(root.physicalPage(i,expected) && pa==expected+123);
+@@ -3140,6 +3146,7 @@ static void mappedWorkingSets() {
+         M::Plan damaged=plan;damaged.knownMask|=4;assert(!damaged.valid(2));
+         damaged=plan;damaged.spans[1].first=damaged.spans[0].end;assert(!damaged.valid(2));
+         damaged=plan;damaged.overflowMask=4;assert(!damaged.valid(2));
++        damaged=plan;damaged.fullMask=4;assert(!damaged.valid(2));
+         MappingBuffer *sixtyFour[64];for(auto &buffer:sixtyFour)buffer=&root;M::Plan all;
+         assert(all.recordAddress(sixtyFour,64,root.address+7,1) && all.valid(64) && all.known(63) && !all.known(64));
+     }

@@ -21,10 +21,11 @@
 ## 依赖自洽性说明（修复 `ro165` 无法复现问题）
 
 1. **完整锁定上游依赖**：[`upstreams.lock.json`](upstreams.lock.json) 与 [`DEPS.md`](DEPS.md) 明确锁定 `xnu-11417.140.69`、`MC-XiaoXiao/ios_sagit@898998cf`、`edk2-msm8998@ace27110` 及其 11 个子模块、`edk2@e7aac7fc`、`brotli@f4153a09`、`mesa-24.3.4@769e5146`、`UniXNU`、`HackiOS`、`apfsprogs` 及所有主机构建 tarball 与专有固件输入哈希。
-2. **补丁可干净重放**：`kernel/patches/`（30 个补丁）、`drivers/patches/`（16 个 `ro176` 补丁）与 `toolchain/patches/`（含 `ios_sagit-toolchain.patch` 与 `mesa-24.3.4-glibc-const.patch`）均基于干净上游基线生成并校验 0 拒绝，且 `M2Expected.h` 默认零值不再阻断编译。
-3. **内置已失效上游 `go-apfs-v2` 与全套 Go 工具**：由于原 `deploymenttheory/go-apfs-v2` 返回 HTTP 404，本仓库在 [`third_party/go-apfs-v2/`](third_party/go-apfs-v2/) 完整随附 MIT 源码及写支持补丁，并上传 [`tools/apfs-tool/`](tools/apfs-tool/)、[`tools/delta-ops/`](tools/delta-ops/) 与 [`tools/verify-apfs/`](tools/verify-apfs/)。
-4. **移除 `.lib` 二进制，补齐 UEFI 库源码**：[`uefi/SonyProbe/libs/`](uefi/SonyProbe/libs/) 包含全部 11 个 C/C++/ASM 源码单元及 `build_libs.py` 编译脚本，不再依赖预编译二进制库。
-5. **消除私有环境硬编码**：全部脚本统一通过 [`scripts/env_config.py`](scripts/env_config.py) 读取环境变量（参考 [`scripts/env.example`](scripts/env.example)），提供一键脚本 [`scripts/fetch_upstreams.py`](scripts/fetch_upstreams.py)、[`scripts/apply_patches.py`](scripts/apply_patches.py)、[`scripts/check_inputs.py`](scripts/check_inputs.py) 与 [`scripts/run_host_tests.py`](scripts/run_host_tests.py)。
+2. **补丁可干净重放**：`kernel/patches/`（30 个补丁）、`drivers/patches/`（18 个 `ro176` 补丁，已并入 `GMEMDiagnostics.h` 与 JSON vtable 修复）与 `toolchain/patches/`（含 `ios_sagit-toolchain.patch` 与 `mesa-24.3.4-glibc-const.patch`）均基于非堆叠干净上游基线生成并校验 0 拒绝，且 `M2Expected.h` 默认零值不再阻断编译。
+3. **补齐 SystemOS 离线修补链与源码化工具**：[`tools/systemos-patches/`](tools/systemos-patches/) 完整提供 `.09`/`.15`/`.25`/`.40`/`.54` 共享缓存修补逻辑、`services.py` 与 3 份 ARM64 `.S` 源码（`keybag_data_policy.S`、`keybag_aks_policy.S`、`onboarding_template_fallback.S`，由 LLVM 18 现场汇编，不再依赖硬编码机器码）；[`drivers/abi/`](drivers/abi/)、[`drivers/sony/tools/`](drivers/sony/tools/) 与 [`overlays/system/`](overlays/system/) 补齐 ABI 声明、`wallpaperctl.mm`/`sony_touch_monitor.cpp`/`sony_ui_control.mm` 及串口调试 LaunchDaemon 配置。
+4. **内置已失效上游 `go-apfs-v2` 与全套 Go 工具**：由于原 `deploymenttheory/go-apfs-v2` 返回 HTTP 404，本仓库在 [`third_party/go-apfs-v2/`](third_party/go-apfs-v2/) 完整随附 MIT 源码及写支持补丁，并上传 [`tools/apfs-tool/`](tools/apfs-tool/)、[`tools/delta-ops/`](tools/delta-ops/) 与 [`tools/verify-apfs/`](tools/verify-apfs/)。
+5. **移除 `.lib` 二进制，补齐 UEFI 与 GPU 编译器组装脚本**：[`uefi/SonyProbe/libs/`](uefi/SonyProbe/libs/) 包含全部 11 个 C/C++/ASM 源码单元及 `build_libs.py` 编译脚本；[`scripts/build_metal_compiler.py`](scripts/build_metal_compiler.py) 与 [`scripts/build_trustcache.py`](scripts/build_trustcache.py) 分别补齐 `QcomGPUCompiler.dylib`/`.air`/`.qmetallib` 与 10 模块 `trustcache.bin` 的首次全离线重建链路。
+6. **消除私有环境硬编码与补齐专有校验**：全部脚本统一通过 [`scripts/env_config.py`](scripts/env_config.py) 读取环境变量（参考 [`scripts/env.example`](scripts/env.example)），并通过 [`scripts/check_inputs.py`](scripts/check_inputs.py) 对全部 7 大类用户自备专有文件做 SHA-256 校验。
 
 ## 快速开始（离线可立即验证部分）
 

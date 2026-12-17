@@ -64,16 +64,19 @@ def _replace_function(text, signature, replacement):
             if not depth:return text[:start]+replacement+text[end+1:]
     raise ValueError('Unterminated production power function')
 
-def configure_abi(value):
+def configure_abi(value, drivers_dir=None, out_dir=None):
     if 'abi_contracts' in value:
         matches=[Path(p) for p in value['abi_contracts'] if Path(p).name=='apple-mobile-graphics-abi.json']
         if len(matches)!=1:raise ValueError('Expected one native display ABI contract')
         contract_path=matches[0]
         if not contract_path.is_absolute():
-            contract_path=Path(os.environ.get('XZPIOS_PATCHED_SAGIT', '.')) / 'drivers' / contract_path
+            base=Path(drivers_dir) if drivers_dir is not None else Path(os.environ.get('XZPIOS_PATCHED_SAGIT', '.')) / 'drivers'
+            contract_path=base / contract_path
         contract=json.loads(contract_path.read_text())
         configure_abi(contract)
-        output=Path(__file__).with_name('click-black-mobile-graphics-abi.json')
+        dest_dir=Path(out_dir) if out_dir is not None else Path(__file__).resolve().parent
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        output=dest_dir / 'click-black-mobile-graphics-abi.json'
         output.write_text(json.dumps(contract,indent=2)+'\n')
         value['abi_contracts']=[str(output) if Path(p)==matches[0] else p for p in value['abi_contracts']]
         return

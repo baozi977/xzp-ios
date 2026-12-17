@@ -49,6 +49,10 @@ class Config:
     gpu_fw_dir: Path | None
     systemos_apfs: Path | None
     pid1_macho: Path | None
+    native_kc: Path | None
+    trustcache_dir: Path | None
+    shell_overlay_dir: Path | None
+    base_os_dmg: Path | None
     edk2_dir: Path
     edk2_msm8998_dir: Path
     edk_tools_path: Path
@@ -77,7 +81,8 @@ class Config:
         artifacts = _env_path('XZPIOS_ARTIFACTS', work / 'artifacts')
         captures = _env_path('XZPIOS_CAPTURES', work / 'captures')
         tools = _env_path('XZPIOS_TOOLS', work / 'tools')
-        edk2_dir = _env_path('XZPIOS_EDK2_DIR', upstreams / 'edk2')
+        default_edk2 = (upstreams / 'git/edk2') if (upstreams / 'git/edk2').is_dir() else (upstreams / 'edk2')
+        edk2_dir = _env_path('XZPIOS_EDK2_DIR', default_edk2)
         edk2_msm = _env_path('XZPIOS_EDK2_MSM8998_DIR', patched / 'edk2-msm8998')
         edk_tools = _env_path('XZPIOS_EDK_TOOLS_PATH', edk2_dir / 'BaseTools')
         compat_raw = os.environ.get('XZPIOS_COMPAT_LIB_DIRS', '').strip()
@@ -97,6 +102,10 @@ class Config:
             gpu_fw_dir=_optional_path('XZPIOS_GPU_FW_DIR'),
             systemos_apfs=_optional_path('XZPIOS_SYSTEMOS_APFS'),
             pid1_macho=_optional_path('XZPIOS_PID1_MACHO'),
+            native_kc=_optional_path('XZPIOS_NATIVE_KC'),
+            trustcache_dir=_optional_path('XZPIOS_TRUSTCACHE_DIR'),
+            shell_overlay_dir=_optional_path('XZPIOS_SHELL_OVERLAY_DIR'),
+            base_os_dmg=_optional_path('XZPIOS_BASE_OS_DMG'),
             edk2_dir=edk2_dir,
             edk2_msm8998_dir=edk2_msm,
             edk_tools_path=edk_tools,

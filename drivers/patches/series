@@ -14,3 +14,5 @@
 14-qcom-gcc.patch
 15-qcom-i2c.patch
 16-generic-i2c.patch
+17-build-json-vtable.patch
+18-tests-gpu-submit.patch

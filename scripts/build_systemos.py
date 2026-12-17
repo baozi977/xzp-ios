@@ -31,7 +31,7 @@ def sha_bytes(data: bytes) -> str:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--raw-sysos', type=Path, default=CFG.ipsw_dmg)
-    ap.add_argument('--ref-tools', type=Path, default=CFG.work / 'systemos-ref-tools',
+    ap.add_argument('--ref-tools', type=Path, default=CFG.repo_root / 'tools/systemos-patches/tools',
                     help='Directory containing patched project.firmware.patches Python tools')
     ap.add_argument('--out', type=Path, default=CFG.work / 'systemos-ro176u')
     args = ap.parse_args()
@@ -47,6 +47,12 @@ def main() -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     sys.path.insert(0, str(ref_tools))
+    if CFG.llvm_bin:
+        os.environ['PATH'] = CFG.llvm_bin + os.pathsep + os.environ.get('PATH', '')
+    if CFG.compat_lib_dirs:
+        os.environ['LD_LIBRARY_PATH'] = os.pathsep.join(
+            [*CFG.compat_lib_dirs, os.environ.get('LD_LIBRARY_PATH', '')]
+        ).strip(os.pathsep)
     from project.firmware.patches.keybag import prepare as prepare_sealed
     from project.firmware.sealed import SealedImage, BLOCK
     from project.firmware.trustcache import module_info
